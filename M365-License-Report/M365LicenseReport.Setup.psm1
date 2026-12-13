@@ -310,6 +310,30 @@ function Get-EngineExe {
     throw 'PowerShell 7 (pwsh.exe) was not found. Install it (winget install Microsoft.PowerShell) or use Windows PowerShell 5.1.'
 }
 
+function Install-PowerShell7 {
+    <#
+        Installs PowerShell 7 machine-wide (MSI package from the winget community source).
+        Needed when only the Microsoft Store version exists, which a service account cannot start.
+    #>
+    $target = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+    if (Test-Path $target) { Write-SetupLog 'PowerShell 7 is already installed machine-wide.' -Level Success; return }
+
+    $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if (-not $winget) {
+        throw 'winget is not available. Install PowerShell 7 with the MSI from https://aka.ms/powershell-release?tag=stable or use Windows PowerShell 5.1.'
+    }
+    Write-SetupLog 'Installing PowerShell 7 for all users via winget (usually 1-3 minutes)...'
+    $out = & $winget.Source install --id Microsoft.PowerShell --exact --source winget --scope machine --silent `
+        --accept-package-agreements --accept-source-agreements 2>&1
+    $rc = $LASTEXITCODE
+    # Success is decided by the result on disk, not by winget's exit code (e.g. "already installed" codes)
+    if (-not (Test-Path $target)) {
+        $tail = ($out | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch '^[\s\-\\|/]+$' } | Select-Object -Last 3) -join ' '
+        throw "PowerShell 7 installation failed (winget exit $rc): $tail"
+    }
+    Write-SetupLog "PowerShell 7 installed: $target" -Level Success
+}
+
 function Get-MissingEngineModule {
     <# Module paths differ between powershell.exe and pwsh.exe, so check with the task's engine. #>
     param([ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell')

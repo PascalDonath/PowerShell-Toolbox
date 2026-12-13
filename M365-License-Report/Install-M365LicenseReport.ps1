@@ -290,6 +290,14 @@ function Assert-Ready {
     if (-not $pre.GraphModule) { throw 'Module Microsoft.Graph.Authentication missing: Install-Module Microsoft.Graph.Authentication -Repository PSGallery -Scope AllUsers' }
     if (-not $CheckEngine) { return }
 
+    try { $null = Get-EngineExe -Engine $Engine }
+    catch {
+        if ($Engine -ne 'pwsh') { throw }
+        Write-SetupLog $_.Exception.Message -Level Warn
+        if (-not (Read-YesNo -Prompt 'Install PowerShell 7 for all users now (winget)?')) { throw 'Aborted. Use -Engine powershell or install PowerShell 7 machine-wide.' }
+        Install-PowerShell7
+    }
+
     $missing = Get-MissingEngineModule -Engine $Engine
     if ($missing.Count -eq 0) { Write-SetupLog "Modules OK for $Engine." -Level Success; return }
     Write-SetupLog "Missing for ${Engine}: $($missing -join ', ')" -Level Warn

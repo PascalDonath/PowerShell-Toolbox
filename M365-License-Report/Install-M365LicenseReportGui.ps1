@@ -643,6 +643,8 @@ $BrushXaml
                 <ComboBoxItem Content="PowerShell 7 (pwsh.exe)" Tag="pwsh"/>
               </ComboBox>
               <Button x:Name="BtnModules" Content="Install missing modules" HorizontalAlignment="Left" Visibility="Collapsed"/>
+              <Button x:Name="BtnInstallPwsh" Content="Install PowerShell 7 for all users" HorizontalAlignment="Left" Visibility="Collapsed"
+                      ToolTip="winget install Microsoft.PowerShell --scope machine"/>
             </StackPanel>
           </Border>
         </StackPanel>
@@ -975,7 +977,7 @@ function Set-Busy {
     param([bool]$Busy)
     $ui.BtnNext.IsEnabled = -not $Busy
     $ui.BtnBack.IsEnabled = -not $Busy -and $state.Index -gt 0 -and $state.Flow[$state.Index] -ne 6
-    foreach ($b in 'BtnSignIn', 'BtnModules', 'BtnTestReport') { $ui[$b].IsEnabled = -not $Busy }
+    foreach ($b in 'BtnSignIn', 'BtnModules', 'BtnInstallPwsh', 'BtnTestReport') { $ui[$b].IsEnabled = -not $Busy }
     $window.Cursor = if ($Busy) { [Windows.Input.Cursors]::AppStarting } else { $null }
 }
 
@@ -1035,6 +1037,7 @@ function Update-Prerequisite {
     } -Arguments @{ Engine = $engine } -OnDone {
         param($result, $err)
         $script:state.EngineError = $err
+        $ui.BtnInstallPwsh.Visibility = if ($err -and (Get-Engine) -eq 'pwsh') { 'Visible' } else { 'Collapsed' }
         if ($err) { $ui.PreEngine.Text = [char]0x2716 + "  $err"; $ui.BtnModules.Visibility = 'Collapsed'; return }
         $script:state.MissingMods = @($result.Missing | Where-Object { $_ })
         if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication) -and $script:state.MissingMods -notcontains 'Microsoft.Graph.Authentication') {
@@ -1729,6 +1732,19 @@ $ui.BtnModules.Add_Click({
 })
 
 $ui.BtnSignIn.Add_Click({ Start-SignIn })
+
+$ui.BtnInstallPwsh.Add_Click({
+    $ui.PreEngine.Text = [string][char]0x23F3 + '  Installing PowerShell 7 for all users (usually 1-3 minutes)...'
+    Start-Job2 -Script {
+        $ErrorActionPreference = 'Stop'
+        Install-PowerShell7
+        return 'ok'
+    } -OnDone {
+        param($result, $err)
+        if ($err) { $ui.PreEngine.Text = [char]0x2716 + "  $err"; return }
+        Update-Prerequisite
+    }
+})
 
 $ui.BtnUp.Add_Click({
     $item = $ui.GridSkus.SelectedItem
