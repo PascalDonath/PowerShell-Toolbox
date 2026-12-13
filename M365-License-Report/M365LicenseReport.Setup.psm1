@@ -1,0 +1,711 @@
+<#
+    Shared setup core for Install-M365LicenseReport.ps1 (console) and Install-M365LicenseReportGui.ps1 (WPF).
+    No prompts in here: every function takes explicit parameters, progress goes through Write-SetupLog.
+
+    Requires : Windows, elevated session for the system functions
+    Modules  : Microsoft.Graph.Authentication (2.x)
+    Graph    : delegated Application.ReadWrite.All, AppRoleAssignment.ReadWrite.All, Organization.Read.All
+#>
+
+# --- Constants ---
+$script:GraphAppId       = '00000003-0000-0000-c000-000000000000'
+$script:GraphAppRole     = 'Organization.Read.All'
+$script:SkuNameCsvUrl    = 'https://download.microsoft.com/download/e/3/e/e3e9faf2-f28b-490a-9ada-c6089a1fc5b0/Product%20names%20and%20service%20plan%20identifiers%20for%20licensing.csv'
+$script:EngineModules    = @('Microsoft.Graph.Authentication', 'Microsoft.PowerShell.SecretManagement', 'Microsoft.PowerShell.SecretStore')
+$script:ReportScript     = 'Invoke-M365LicenseReport.ps1'
+$script:SecretScript     = 'Set-M365LicenseReportSecret.ps1'
+$script:SidAdmins        = '*S-1-5-32-544'      # locale independent (Administrators/Administratoren)
+$script:SidSystem        = '*S-1-5-18'
+$script:HelperTimeoutSec = 180
+$script:SetupLogHandler  = $null
+
+$ErrorActionPreference = 'Stop'
+
+#region Logging
+
+function Set-SetupLogHandler {
+    <# GUI hook: scriptblock receives ($Message, $Level). $null restores console output. #>
+    param([scriptblock]$Handler)
+    $script:SetupLogHandler = $Handler
+}
+
+function Write-SetupLog {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Message,
+        [ValidateSet('Step', 'Info', 'Detail', 'Success', 'Warn', 'Error')][string]$Level = 'Info'
+    )
+    if ($script:SetupLogHandler) { & $script:SetupLogHandler $Message $Level; return }
+    switch ($Level) {
+        'Step'    { Write-Host ''; Write-Host "== $Message" -ForegroundColor Cyan }
+        'Detail'  { Write-Host "   $Message" -ForegroundColor DarkGray }
+        'Success' { Write-Host "   $Message" -ForegroundColor Green }
+        'Warn'    { Write-Host "   $Message" -ForegroundColor Yellow }
+        'Error'   { Write-Host "   $Message" -ForegroundColor Red }
+        default   { Write-Host "   $Message" -ForegroundColor Gray }
+    }
+}
+
+#endregion
+
+#region Pure helpers (unit tested)
+
+function ConvertTo-IndexSelection {
+    <# Parses "1,3,5-7" into distinct 1-based numbers, keeping input order. #>
+    param([Parameter(Mandatory)][string]$InputString, [Parameter(Mandatory)][int]$Max)
+    $result = New-Object System.Collections.Generic.List[int]
+    foreach ($part in ($InputString -split '[,;\s]+' | Where-Object { $_ })) {
+        if ($part -match '^(\d+)-(\d+)$') {
+            $from = [int]$Matches[1]; $to = [int]$Matches[2]
+            if ($from -gt $to) { throw "Invalid range: $part" }
+            $numbers = $from..$to
+        }
+        elseif ($part -match '^\d+$') { $numbers = @([int]$part) }
+        else { throw "Invalid entry: $part" }
+
+        foreach ($n in $numbers) {
+            if ($n -lt 1 -or $n -gt $Max) { throw "Out of range (1-$Max): $n" }
+            if (-not $result.Contains($n)) { $result.Add($n) }
+        }
+    }
+    if ($result.Count -eq 0) { throw 'Nothing selected.' }
+    return , $result.ToArray()
+}
+
+function ConvertTo-DayOfWeekName {
+    <# Accepts English/German names or abbreviations and ISO numbers (1=Monday). Returns English names. #>
+    param([Parameter(Mandatory)][string]$InputString)
+    $map = @{
+        'monday' = 'Monday'; 'mon' = 'Monday'; 'mo' = 'Monday'; 'montag' = 'Monday'; '1' = 'Monday'
+        'tuesday' = 'Tuesday'; 'tue' = 'Tuesday'; 'di' = 'Tuesday'; 'dienstag' = 'Tuesday'; '2' = 'Tuesday'
+        'wednesday' = 'Wednesday'; 'wed' = 'Wednesday'; 'mi' = 'Wednesday'; 'mittwoch' = 'Wednesday'; '3' = 'Wednesday'
+        'thursday' = 'Thursday'; 'thu' = 'Thursday'; 'do' = 'Thursday'; 'donnerstag' = 'Thursday'; '4' = 'Thursday'
+        'friday' = 'Friday'; 'fri' = 'Friday'; 'fr' = 'Friday'; 'freitag' = 'Friday'; '5' = 'Friday'
+        'saturday' = 'Saturday'; 'sat' = 'Saturday'; 'sa' = 'Saturday'; 'samstag' = 'Saturday'; '6' = 'Saturday'
+        'sunday' = 'Sunday'; 'sun' = 'Sunday'; 'so' = 'Sunday'; 'sonntag' = 'Sunday'; '7' = 'Sunday'
+    }
+    $result = New-Object System.Collections.Generic.List[string]
+    foreach ($part in ($InputString -split '[,;\s]+' | Where-Object { $_ })) {
+        $key = $part.ToLowerInvariant().TrimEnd('.')
+        if (-not $map.ContainsKey($key)) { throw "Unknown day: $part" }
+        if (-not $result.Contains($map[$key])) { $result.Add($map[$key]) }
+    }
+    if ($result.Count -eq 0) { throw 'No day given.' }
+    return , $result.ToArray()
+}
+
+function Get-SuggestedThreshold {
+    <# 5 % of purchased units (min 1). Free/viral SKUs (>= 10000 units) are report-only (-1). #>
+    param([Parameter(Mandatory)][int]$Enabled)
+    if ($Enabled -ge 10000) { return -1 }
+    return [int][math]::Max(1, [math]::Ceiling($Enabled * 0.05))
+}
+
+function Get-SkuDisplayName {
+    param([Parameter(Mandatory)][string]$SkuPartNumber, [hashtable]$NameMap)
+    if ($NameMap -and $NameMap.ContainsKey($SkuPartNumber) -and $NameMap[$SkuPartNumber]) {
+        return [string]$NameMap[$SkuPartNumber]
+    }
+    return $SkuPartNumber
+}
+
+function ConvertTo-SkuNameMap {
+    <#
+        Builds SkuPartNumber -> product name from Microsoft's licensing CSV.
+        Accepts raw CSV text or parsed rows. Tolerates a BOM or mis-decoded BOM in the header.
+    #>
+    param($Rows, [string]$CsvText)
+    if ($CsvText) {
+        # Strip anything before the first header letter (UTF-8 BOM, or its Latin-1 form)
+        $Rows = ($CsvText -replace '^[^A-Za-z]+', '') | ConvertFrom-Csv
+    }
+    $map = @{}
+    $first = @($Rows | Select-Object -First 1)
+    if (-not $first) { return $map }
+    $props   = @($first[0].PSObject.Properties.Name)
+    $nameCol = $props | Where-Object { $_ -like '*Product_Display_Name' } | Select-Object -First 1
+    $idCol   = $props | Where-Object { $_ -like '*String_Id' } | Select-Object -First 1
+    if (-not $nameCol -or -not $idCol) { return $map }
+    foreach ($row in $Rows) {
+        $id = [string]$row.$idCol
+        $name = [string]$row.$nameCol
+        if ($id -and $name -and -not $map.ContainsKey($id)) { $map[$id] = $name.Trim() }
+    }
+    return $map
+}
+
+function Test-ServiceAccountName {
+    <# Accepts DOMAIN\user, COMPUTER\user, .\user or user. #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Name)
+    return [bool]($Name -match '^(?:[A-Za-z0-9._-]{1,15}\\|\.\\)?[A-Za-z0-9._ -]{1,20}$' -and $Name -notmatch '\s$')
+}
+
+function Resolve-ServiceAccountName {
+    <# Normalizes "user" and ".\user" to "COMPUTER\user". #>
+    param([Parameter(Mandatory)][string]$Name, [string]$ComputerName = $env:COMPUTERNAME)
+    if ($Name -match '^\.\\(.+)$') { return "$ComputerName\$($Matches[1])" }
+    if ($Name -notmatch '\\') { return "$ComputerName\$Name" }
+    return $Name
+}
+
+function New-AppRegistrationBody {
+    param(
+        [Parameter(Mandatory)][string]$DisplayName,
+        [Parameter(Mandatory)][string]$CertificateBase64,
+        [Parameter(Mandatory)][string]$CertificateName,
+        [Parameter(Mandatory)][string]$AppRoleId
+    )
+    return @{
+        displayName            = $DisplayName
+        description            = 'Reads subscribed SKUs for license monitoring (Invoke-M365LicenseReport.ps1). App-only, certificate auth.'
+        signInAudience         = 'AzureADMyOrg'
+        keyCredentials         = @(@{
+            type        = 'AsymmetricX509Cert'
+            usage       = 'Verify'
+            key         = $CertificateBase64
+            displayName = $CertificateName
+        })
+        requiredResourceAccess = @(@{
+            resourceAppId  = $script:GraphAppId
+            resourceAccess = @(@{ id = $AppRoleId; type = 'Role' })
+        })
+    }
+}
+
+function New-ReportConfig {
+    <# Returns the config.json object. $Licenses: ordered list of objects with Key, Name, Threshold. #>
+    param(
+        [Parameter(Mandatory)][string]$TenantId,
+        [Parameter(Mandatory)][string]$ClientId,
+        [Parameter(Mandatory)][string]$Thumbprint,
+        [Parameter(Mandatory)]$Licenses,
+        [string[]]$SortOrder = @(),
+        [bool]$ReportEnabled = $true,
+        [string[]]$ReportDays = @('Monday'),
+        [int]$ReportHour = 8,
+        [bool]$AlertEnabled = $true,
+        [string]$DataPath = 'C:\ProgramData\M365LicenseReport',
+        [string]$VaultName = 'LicReportVault',
+        [string]$SecretName = 'M365LicenseReport-Webhook'
+    )
+    $chart = [char]::ConvertFromUtf32(0x1F4CA)
+    $siren = [char]::ConvertFromUtf32(0x1F6A8)
+
+    $licenseMap = [ordered]@{}
+    foreach ($l in $Licenses) { $licenseMap[$l.Key] = [ordered]@{ Name = $l.Name; Threshold = [int]$l.Threshold } }
+
+    return [ordered]@{
+        TenantId              = $TenantId
+        ClientId              = $ClientId
+        CertificateThumbprint = $Thumbprint
+        CertificateStore      = 'LocalMachine'
+        Webhook               = [ordered]@{ SecretName = $SecretName; Vault = $VaultName; Url = '' }
+        StateFile             = Join-Path $DataPath 'state.json'
+        LogFile               = Join-Path $DataPath 'report.log'
+        Report                = [ordered]@{ Enabled = $ReportEnabled; Days = @($ReportDays); Hour = $ReportHour; Title = "$chart M365 License Report" }
+        Alert                 = [ordered]@{ Enabled = $AlertEnabled; Title = "$siren M365 License Shortage" }
+        IncludeUnmappedSkus   = $false
+        SortOrder             = @($SortOrder)
+        Licenses              = $licenseMap
+    }
+}
+
+function Update-ReportConfig {
+    <# Applies license/schedule changes to an existing config object; keeps everything else. #>
+    param(
+        [Parameter(Mandatory)]$Current,
+        [Parameter(Mandatory)]$Licenses,
+        [string[]]$SortOrder = @(),
+        [bool]$AlertEnabled = $true,
+        [bool]$ReportEnabled = $true,
+        [string[]]$ReportDays = @('Monday'),
+        [int]$ReportHour = 8
+    )
+    foreach ($section in 'Alert', 'Report') {
+        if (-not $Current.$section) { $Current | Add-Member -NotePropertyName $section -NotePropertyValue ([PSCustomObject]@{}) -Force }
+    }
+    foreach ($prop in 'Enabled', 'Days', 'Hour') {
+        if ($Current.Report.PSObject.Properties.Name -notcontains $prop) { $Current.Report | Add-Member -NotePropertyName $prop -NotePropertyValue $null }
+    }
+    if ($Current.Alert.PSObject.Properties.Name -notcontains 'Enabled') { $Current.Alert | Add-Member -NotePropertyName Enabled -NotePropertyValue $true }
+    foreach ($prop in 'SortOrder', 'Licenses') {
+        if ($Current.PSObject.Properties.Name -notcontains $prop) { $Current | Add-Member -NotePropertyName $prop -NotePropertyValue $null }
+    }
+
+    $licenseMap = [ordered]@{}
+    foreach ($l in $Licenses) { $licenseMap[$l.Key] = [ordered]@{ Name = $l.Name; Threshold = [int]$l.Threshold } }
+
+    $Current.Licenses       = [PSCustomObject]$licenseMap
+    $Current.SortOrder      = @($SortOrder)
+    $Current.Alert.Enabled  = $AlertEnabled
+    $Current.Report.Enabled = $ReportEnabled
+    $Current.Report.Days    = @($ReportDays)
+    $Current.Report.Hour    = $ReportHour
+    return $Current
+}
+
+#endregion
+
+#region Prerequisites and Graph
+
+function Test-SetupPrerequisite {
+    $isWin = [Environment]::OSVersion.Platform -eq 'Win32NT'
+    $isAdmin = $false
+    if ($isWin) {
+        $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    [PSCustomObject]@{
+        IsWindows   = $isWin
+        IsAdmin     = $isAdmin
+        GraphModule = [bool](Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)
+    }
+}
+
+function Get-EngineExe {
+    param([ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell')
+    if ($Engine -eq 'pwsh') {
+        $cmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+        if (-not $cmd) { throw 'Engine pwsh selected, but pwsh.exe was not found in PATH.' }
+        return $cmd.Source
+    }
+    return Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+}
+
+function Get-MissingEngineModule {
+    <# Module paths differ between powershell.exe and pwsh.exe, so check with the task's engine. #>
+    param([ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell')
+    $exe = Get-EngineExe -Engine $Engine
+    $names = ($script:EngineModules | ForEach-Object { "'$_'" }) -join ','
+    # powershell.exe started from pwsh inherits pwsh module paths; reset to what the task will see
+    $prefix = if ($Engine -eq 'powershell') { "`$env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath','Machine'); " } else { '' }
+    $missing = & $exe -NoProfile -NonInteractive -Command "$prefix@($names) | Where-Object { -not (Get-Module -ListAvailable -Name `$_) }"
+    return @($missing | Where-Object { $_ })
+}
+
+function Install-EngineModule {
+    param([ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell', [Parameter(Mandatory)][string[]]$Name)
+    $exe = Get-EngineExe -Engine $Engine
+    $list = ($Name | ForEach-Object { "'$_'" }) -join ','
+    Write-SetupLog "Installing $($Name -join ', ') for $Engine (all users)..."
+    # Pin the repository: hosts with a duplicate gallery registration fail with "multiple packages match"
+    $out = & $exe -NoProfile -NonInteractive -Command "Install-Module -Name $list -Repository PSGallery -Scope AllUsers -Force -ErrorAction Stop" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Module installation failed: $out" }
+    Write-SetupLog 'Modules installed.' -Level Success
+}
+
+function Invoke-Graph {
+    param([string]$Method = 'GET', [Parameter(Mandatory)][string]$Uri, $Body)
+    $p = @{ Method = $Method; Uri = $Uri; OutputType = 'PSObject' }
+    if ($null -ne $Body) { $p.Body = ($Body | ConvertTo-Json -Depth 10); $p.ContentType = 'application/json' }
+    Invoke-MgGraphRequest @p
+}
+
+function Connect-SetupGraph {
+    param([Parameter(Mandatory)][string[]]$Scopes, [string]$TenantId, [switch]$UseDeviceCode)
+    Import-Module Microsoft.Graph.Authentication
+    # System browser instead of WAM: works from background runspaces and without a parent window
+    try { Set-MgGraphOption -DisableLoginByWAM $true -ErrorAction Stop } catch { Write-SetupLog 'WAM option not available in this module version.' -Level Detail }
+
+    $p = @{ Scopes = $Scopes; NoWelcome = $true; ContextScope = 'Process' }
+    if ($TenantId) { $p.TenantId = $TenantId }
+    if ($UseDeviceCode) { $p.UseDeviceCode = $true }
+    Connect-MgGraph @p
+    $ctx = Get-MgContext
+    $missing = @($Scopes | Where-Object { @($ctx.Scopes) -notcontains $_ })
+    if ($missing.Count) { throw "Consent missing for scope(s): $($missing -join ', ')" }
+    Write-SetupLog "Signed in as $($ctx.Account) (tenant $($ctx.TenantId))." -Level Success
+    return $ctx
+}
+
+function Get-TenantSku {
+    $result = New-Object System.Collections.Generic.List[object]
+    $uri = 'v1.0/subscribedSkus'
+    while ($uri) {
+        $resp = Invoke-Graph -Uri $uri
+        foreach ($s in $resp.value) { $result.Add($s) }
+        $uri = $resp.'@odata.nextLink'
+    }
+    return $result | Sort-Object skuPartNumber
+}
+
+function Get-SkuNameMap {
+    try {
+        # Decode bytes as UTF-8 ourselves: Windows PowerShell 5.1 guesses Latin-1 for text/csv
+        $resp = Invoke-WebRequest -Uri $script:SkuNameCsvUrl -TimeoutSec 20 -UseBasicParsing
+        $bytes = $resp.RawContentStream.ToArray()
+        $map = ConvertTo-SkuNameMap -CsvText ([Text.Encoding]::UTF8.GetString($bytes))
+        if ($map.Count -eq 0) { throw 'CSV format not recognized.' }
+        Write-SetupLog "Product names loaded ($($map.Count) SKUs)." -Level Detail
+        return $map
+    }
+    catch {
+        Write-SetupLog "Product name list not available, using SKU part numbers. ($($_.Exception.Message))" -Level Warn
+        return @{}
+    }
+}
+
+#endregion
+
+#region Service account
+
+function Test-ServiceAccount {
+    <# True if the account resolves to a SID (local or domain). #>
+    param([Parameter(Mandatory)][string]$Name)
+    try {
+        $null = (New-Object Security.Principal.NTAccount((Resolve-ServiceAccountName -Name $Name))).Translate([Security.Principal.SecurityIdentifier])
+        return $true
+    }
+    catch { return $false }
+}
+
+function New-LocalServiceAccount {
+    <# Creates a local account for the task. Domain accounts must exist beforehand. #>
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][securestring]$Password)
+    $full = Resolve-ServiceAccountName -Name $Name
+    $domain, $user = $full -split '\\', 2
+    if ($domain -ne $env:COMPUTERNAME) { throw "Only local accounts can be created here. Create '$full' in Active Directory first." }
+    if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) { throw "Local account '$user' already exists." }
+    New-LocalUser -Name $user -Password $Password -PasswordNeverExpires -UserMayNotChangePassword `
+        -Description 'Runs the M365 License Report scheduled task' | Out-Null
+    Write-SetupLog "Local account $full created." -Level Success
+    return $full
+}
+
+function Add-PrivilegeSid {
+    <# Pure: returns the SeBatchLogonRight value with the SID added (secedit INF format, *SID entries). #>
+    param([AllowEmptyString()][string]$CurrentValue, [Parameter(Mandatory)][string]$Sid)
+    $entries = @($CurrentValue -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($entries -contains "*$Sid") { return $null }   # already granted
+    return (@($entries) + "*$Sid") -join ','
+}
+
+function Grant-BatchLogonRight {
+    <#
+        Grants "Log on as a batch job" (SeBatchLogonRight) to the account via secedit.
+        Required for scheduled tasks that run whether the user is logged on or not.
+        On domain-joined hosts a GPO may overwrite local user rights.
+    #>
+    param([Parameter(Mandatory)][string]$Account)
+    $sid = (New-Object Security.Principal.NTAccount((Resolve-ServiceAccountName -Name $Account))).Translate([Security.Principal.SecurityIdentifier]).Value
+    $tmp = Join-Path $env:TEMP ('lr-secedit-' + [guid]::NewGuid().ToString('N'))
+    New-Item -Path $tmp -ItemType Directory -Force | Out-Null
+    try {
+        $export = Join-Path $tmp 'export.inf'
+        $null = & secedit.exe /export /cfg $export /areas USER_RIGHTS 2>&1
+        if ($LASTEXITCODE -ne 0) { throw 'secedit export failed.' }
+        $line = Select-String -Path $export -Pattern '^\s*SeBatchLogonRight\s*=\s*(.*)$' | Select-Object -First 1
+        $current = if ($line) { $line.Matches[0].Groups[1].Value } else { '' }
+        $newValue = Add-PrivilegeSid -CurrentValue $current -Sid $sid
+        if (-not $newValue) { Write-SetupLog "$Account already has 'Log on as a batch job'." -Level Detail; return }
+
+        $inf = Join-Path $tmp 'apply.inf'
+        @(
+            '[Unicode]', 'Unicode=yes',
+            '[Version]', 'signature="$CHICAGO$"', 'Revision=1',
+            '[Privilege Rights]', "SeBatchLogonRight = $newValue"
+        ) | Set-Content -Path $inf -Encoding Unicode
+        $out = & secedit.exe /configure /db (Join-Path $tmp 'apply.sdb') /cfg $inf /areas USER_RIGHTS /quiet 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "secedit configure failed: $out" }
+        Write-SetupLog "Granted 'Log on as a batch job' to $Account." -Level Success
+        if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
+            Write-SetupLog 'Domain-joined host: a GPO for user rights may overwrite this. Grant it there if the task stops working.' -Level Warn
+        }
+    }
+    finally {
+        Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+#endregion
+
+#region Installation steps
+
+function Set-FolderAcl {
+    <# Admins/SYSTEM full control, service account read or modify, no inheritance. #>
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Account, [ValidateSet('R', 'M')][string]$Right = 'R')
+    if (-not (Test-Path $Path)) { New-Item -Path $Path -ItemType Directory -Force | Out-Null }
+    $out = & icacls.exe $Path /inheritance:r /grant:r "$($script:SidAdmins):(OI)(CI)F" "$($script:SidSystem):(OI)(CI)F" "${Account}:(OI)(CI)$Right" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "icacls failed on ${Path}: $out" }
+}
+
+function New-AuthCertificate {
+    param([Parameter(Mandatory)][string]$Subject, [int]$Years = 2, [Parameter(Mandatory)][string]$Account)
+    $cert = New-SelfSignedCertificate -Subject $Subject -CertStoreLocation 'Cert:\LocalMachine\My' `
+        -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyUsage DigitalSignature `
+        -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' `
+        -NotAfter (Get-Date).AddYears($Years)
+
+    # Grant the service account read access to the CNG private key
+    $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+    $keyFile = Join-Path $env:ProgramData "Microsoft\Crypto\Keys\$($rsa.Key.UniqueName)"
+    if (-not (Test-Path $keyFile)) { throw "Private key file not found: $keyFile" }
+    $out = & icacls.exe $keyFile /grant "${Account}:R" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Could not grant key access: $out" }
+    Write-SetupLog "Certificate $($cert.Thumbprint) created, valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))." -Level Success
+    return $cert
+}
+
+function Find-LicenseReportApp {
+    param([Parameter(Mandatory)][string]$DisplayName)
+    $filter = [uri]::EscapeDataString("displayName eq '$($DisplayName -replace "'", "''")'")
+    return @((Invoke-Graph -Uri "v1.0/applications?`$select=id,appId,displayName,description&`$filter=$filter").value)
+}
+
+function Test-LicenseReportAppOrigin {
+    <# True if the app registration was created by these installers (matching description). #>
+    param([Parameter(Mandatory)]$App)
+    return [bool]($App.description -like 'Reads subscribed SKUs for license monitoring*')
+}
+
+function Remove-LicenseReportApp {
+    <# Deletes app registrations (Entra recycle bin, 30 days). #>
+    param([Parameter(Mandatory)]$App)
+    foreach ($a in @($App)) {
+        Invoke-Graph -Method DELETE -Uri "v1.0/applications/$($a.id)" | Out-Null
+        Write-SetupLog "Removed existing app registration $($a.appId) (Entra recycle bin, 30 days)." -Level Success
+    }
+}
+
+function Remove-StaleAuthCertificate {
+    <# Removes older certificates with the same subject from LocalMachine\My, keeping the given one. #>
+    param([Parameter(Mandatory)][string]$Subject, [Parameter(Mandatory)][string]$KeepThumbprint)
+    Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq $Subject -and $_.Thumbprint -ne $KeepThumbprint } | ForEach-Object {
+        Remove-Item -Path $_.PSPath -DeleteKey -Force
+        Write-SetupLog "Removed old certificate $($_.Thumbprint)." -Level Detail
+    }
+}
+
+function New-LicenseReportApp {
+    <# App registration + service principal + admin consent for Organization.Read.All. #>
+    param(
+        [Parameter(Mandatory)][string]$DisplayName,
+        [Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
+        [string]$CertificateName = $Certificate.Subject
+    )
+    $filter = [uri]::EscapeDataString("appId eq '$($script:GraphAppId)'")
+    $graphSp = (Invoke-Graph -Uri "v1.0/servicePrincipals?`$select=id,appRoles&`$filter=$filter").value[0]
+    $role = $graphSp.appRoles | Where-Object { $_.value -eq $script:GraphAppRole -and $_.allowedMemberTypes -contains 'Application' }
+    if (-not $role) { throw "App role $($script:GraphAppRole) not found on Microsoft Graph." }
+
+    $body = New-AppRegistrationBody -DisplayName $DisplayName -CertificateBase64 ([Convert]::ToBase64String($Certificate.RawData)) `
+        -CertificateName $CertificateName -AppRoleId $role.id
+    $app = Invoke-Graph -Method POST -Uri 'v1.0/applications' -Body $body
+    Write-SetupLog "Application created: appId $($app.appId)" -Level Success
+
+    try {
+        $me = Invoke-Graph -Uri 'v1.0/me?$select=id'
+        Invoke-Graph -Method POST -Uri "v1.0/applications/$($app.id)/owners/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($me.id)" } | Out-Null
+        Write-SetupLog 'You were added as owner.' -Level Detail
+    }
+    catch { Write-SetupLog "Owner not set (may already be owner): $($_.Exception.Message)" -Level Detail }
+
+    $sp = Invoke-Graph -Method POST -Uri 'v1.0/servicePrincipals' -Body @{ appId = $app.appId; tags = @('HideApp') }
+
+    # Admin consent = app role assignment; retry while the new service principal replicates
+    for ($try = 1; $try -le 6; $try++) {
+        try {
+            Invoke-Graph -Method POST -Uri "v1.0/servicePrincipals/$($graphSp.id)/appRoleAssignedTo" -Body @{
+                principalId = $sp.id; resourceId = $graphSp.id; appRoleId = $role.id
+            } | Out-Null
+            break
+        }
+        catch {
+            if ($try -eq 6) { throw "Admin consent failed: $($_.Exception.Message)" }
+            Start-Sleep -Seconds 5
+        }
+    }
+    Write-SetupLog "Admin consent granted for $($script:GraphAppRole)." -Level Success
+    return $app
+}
+
+function Install-ReportFile {
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$InstallPath,
+        [Parameter(Mandatory)][string]$DataPath,
+        [Parameter(Mandatory)][string]$Account
+    )
+    foreach ($f in $script:ReportScript, $script:SecretScript) {
+        if (-not (Test-Path (Join-Path $SourcePath $f))) { throw "$f not found in $SourcePath." }
+    }
+    Set-FolderAcl -Path $InstallPath -Account $Account -Right R
+    Set-FolderAcl -Path $DataPath    -Account $Account -Right M
+    foreach ($f in $script:ReportScript, $script:SecretScript) {
+        Copy-Item -Path (Join-Path $SourcePath $f) -Destination $InstallPath -Force
+        Unblock-File -Path (Join-Path $InstallPath $f)
+    }
+    Write-SetupLog "Scripts copied to $InstallPath, permissions set." -Level Success
+}
+
+function Save-ReportConfig {
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Path, [switch]$Backup)
+    if ($Backup -and (Test-Path $Path)) { Copy-Item -Path $Path -Destination "$Path.bak" -Force }
+    $Config | ConvertTo-Json -Depth 10 | Set-Content -Path $Path -Encoding UTF8
+    Write-SetupLog "Config written: $Path" -Level Success
+}
+
+function Invoke-AsServiceAccount {
+    <#
+        Runs a script once as the service account via a temporary scheduled task.
+        Same logon type (batch) as the real task, so it also validates the account setup.
+    #>
+    param(
+        [Parameter(Mandatory)][pscredential]$Credential,
+        [Parameter(Mandatory)][string]$Arguments,
+        [Parameter(Mandatory)][string]$TaskName,
+        [ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell',
+        [string]$Label = 'Setup'
+    )
+    $tempTask = "$TaskName - $Label"
+    $action   = New-ScheduledTaskAction -Execute (Get-EngineExe -Engine $Engine) -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass $Arguments"
+    # Task Scheduler kills the helper itself if it ever hangs
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds $script:HelperTimeoutSec) -MultipleInstances IgnoreNew `
+        -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries   # default "AC power only" silently skips the start on laptops
+    try {
+        Register-ScheduledTask -TaskName $tempTask -Action $action -Settings $settings -User $Credential.UserName `
+            -Password $Credential.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
+        Start-ScheduledTask -TaskName $tempTask
+        Write-SetupLog "Running as $($Credential.UserName) (usually 10-60 s, first run of a new account can take longer)..." -Level Detail
+        $started  = Get-Date
+        $deadline = $started.AddSeconds($script:HelperTimeoutSec)
+        $everRan  = $false
+        do {
+            Start-Sleep -Seconds 2
+            $info  = Get-ScheduledTaskInfo -TaskName $tempTask
+            $state = (Get-ScheduledTask -TaskName $tempTask).State
+            if ($state -eq 'Running' -or $info.LastTaskResult -ne 267011) { $everRan = $true }
+            # Never started after 30 s: logon problem, fail fast
+            if (-not $everRan -and ((Get-Date) - $started).TotalSeconds -gt 30) {
+                throw "Helper task did not start as $($Credential.UserName). Most likely the right 'Log on as a batch job' is missing or the password is wrong. Task history: Microsoft-Windows-TaskScheduler/Operational."
+            }
+            # 267009 = running, 267011 = not yet run
+        } while (($state -eq 'Running' -or $info.LastTaskResult -in 267009, 267011) -and (Get-Date) -lt $deadline)
+        if ((Get-Date) -ge $deadline) { throw "Helper task '$tempTask' timed out after $($script:HelperTimeoutSec) s." }
+        return [int]$info.LastTaskResult
+    }
+    finally {
+        Stop-ScheduledTask -TaskName $tempTask -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $tempTask -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+
+function Set-WebhookSecret {
+    <# Stores the webhook URL in the service account's SecretStore through a one-shot task. #>
+    param(
+        [Parameter(Mandatory)][pscredential]$Credential,
+        [Parameter(Mandatory)][securestring]$WebhookUrl,
+        [Parameter(Mandatory)][string]$InstallPath,
+        [Parameter(Mandatory)][string]$DataPath,
+        [Parameter(Mandatory)][string]$TaskName,
+        [ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell',
+        [string]$VaultName = 'LicReportVault',
+        [string]$SecretName = 'M365LicenseReport-Webhook'
+    )
+    $setupLog = Join-Path $DataPath 'setup.log'
+    $tmpDir   = Join-Path $DataPath 'setup'
+    $tmpFile  = Join-Path $tmpDir ([guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        # Temp file readable by admins, SYSTEM and the service account only; deleted right after
+        Set-FolderAcl -Path $tmpDir -Account $Credential.UserName -Right R
+        $plain = [System.Net.NetworkCredential]::new('', $WebhookUrl).Password.Trim()
+        if ($plain -notmatch '^https://\S+$') { throw 'Webhook URL must start with https://' }
+        [IO.File]::WriteAllText($tmpFile, $plain, (New-Object Text.UTF8Encoding($false)))
+        $plain = $null
+        $secretArgs = "-File `"$(Join-Path $InstallPath $script:SecretScript)`" -VaultName `"$VaultName`" -SecretName `"$SecretName`" -InputFile `"$tmpFile`" -LogFile `"$setupLog`""
+        $rc = Invoke-AsServiceAccount -Credential $Credential -Arguments $secretArgs -TaskName $TaskName -Engine $Engine -Label 'Secret'
+    }
+    finally {
+        Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($rc -ne 0) {
+        if (Test-Path $setupLog) { Get-Content $setupLog -Tail 5 | ForEach-Object { Write-SetupLog $_ -Level Detail } }
+        throw "Storing the secret failed (exit $rc). Check 'Log on as a batch job' and the password for $($Credential.UserName). Log: $setupLog"
+    }
+    Write-SetupLog "Webhook stored in vault '$VaultName' of $($Credential.UserName)." -Level Success
+}
+
+function Register-ReportTask {
+    param(
+        [Parameter(Mandatory)][pscredential]$Credential,
+        [Parameter(Mandatory)][string]$InstallPath,
+        [Parameter(Mandatory)][string]$TaskName,
+        [ValidateRange(5, 60)][int]$IntervalMinutes = 15,
+        [ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell'
+    )
+    $scriptPath = Join-Path $InstallPath $script:ReportScript
+    $configPath = Join-Path $InstallPath 'config.json'
+    $action   = New-ScheduledTaskAction -Execute (Get-EngineExe -Engine $Engine) `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`" -ConfigPath `"$configPath`""
+    $trigger  = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew -StartWhenAvailable `
+        -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
+        -User $Credential.UserName -Password $Credential.GetNetworkCredential().Password -RunLevel Limited `
+        -Description "M365 license monitor. Config: $(Join-Path $InstallPath 'config.json')" -Force | Out-Null
+    Write-SetupLog "Task '$TaskName' registered (every $IntervalMinutes min, $Engine)." -Level Success
+}
+
+function Invoke-ReportTest {
+    <# Runs the report as the service account. -DryRun posts nothing. Returns the exit code. #>
+    param(
+        [Parameter(Mandatory)][pscredential]$Credential,
+        [Parameter(Mandatory)][string]$InstallPath,
+        [Parameter(Mandatory)][string]$DataPath,
+        [Parameter(Mandatory)][string]$TaskName,
+        [ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell',
+        [switch]$DryRun
+    )
+    $scriptPath = Join-Path $InstallPath $script:ReportScript
+    $mode = if ($DryRun) { '-DryRun -ForceReport' } else { '-ForceReport' }
+    # Capture all output streams of the run, so errors before logging starts are visible too
+    $outFile = Join-Path $DataPath 'test-run.log'
+    Remove-Item -Path $outFile -Force -ErrorAction SilentlyContinue
+    $configPath = Join-Path $InstallPath 'config.json'
+    $command = "& '$scriptPath' -ConfigPath '$configPath' $mode *>&1 | Out-File -FilePath '$outFile' -Encoding utf8; exit `$LASTEXITCODE"
+    $rc = Invoke-AsServiceAccount -Credential $Credential -Arguments "-Command `"$command`"" -TaskName $TaskName -Engine $Engine -Label 'Test'
+
+    $label = if ($DryRun) { 'DryRun' } else { 'Report' }
+    if (Test-Path $outFile) {
+        # DryRun prints the card JSON; show log lines only
+        Get-Content $outFile | Where-Object { $_ -match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[' -or ($rc -ne 0 -and $_.Trim()) } |
+            Select-Object -Last 12 | ForEach-Object { Write-SetupLog $_ -Level Detail }
+    }
+    if ($rc -eq 0) { Write-SetupLog "$label succeeded." -Level Success }
+    else {
+        Write-SetupLog "$label failed (exit $rc). Full output: $outFile" -Level Error
+        Write-SetupLog 'If the error mentions AADSTS700027/700016: a new app can take a few minutes until the certificate is accepted.' -Level Warn
+    }
+    return $rc
+}
+
+function Remove-LicenseReport {
+    <# Removes task, app registration (if Graph is connected), certificate and folders. #>
+    param(
+        [Parameter(Mandatory)][string]$InstallPath,
+        [Parameter(Mandatory)][string]$DataPath,
+        [Parameter(Mandatory)][string]$TaskName,
+        $Config
+    )
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    Write-SetupLog 'Task removed.' -Level Success
+
+    if ($Config) {
+        try {
+            Invoke-Graph -Method DELETE -Uri "v1.0/applications(appId='$($Config.ClientId)')" | Out-Null
+            Write-SetupLog 'App registration deleted (Entra recycle bin, 30 days).' -Level Success
+        }
+        catch { Write-SetupLog "App registration not deleted: $($_.Exception.Message)" -Level Warn }
+
+        $certPath = "Cert:\LocalMachine\My\$($Config.CertificateThumbprint)"
+        if (Test-Path $certPath) { Remove-Item -Path $certPath -DeleteKey -Force; Write-SetupLog 'Certificate and key removed.' -Level Success }
+    }
+
+    Remove-Item -Path $InstallPath, $DataPath -Recurse -Force -ErrorAction SilentlyContinue
+    Write-SetupLog 'Folders removed.' -Level Success
+    Write-SetupLog "The webhook secret stays in the service account's vault (Remove-Secret as that account)." -Level Warn
+    Write-SetupLog 'Delete the Teams workflow as well, otherwise the webhook URL stays valid.' -Level Warn
+}
+
+#endregion
+
+Export-ModuleMember -Function *-*

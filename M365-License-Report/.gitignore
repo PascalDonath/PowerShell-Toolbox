@@ -1,0 +1,12 @@
+# Local configuration and runtime data
+config.json
+config.json.bak
+state.json
+*.log
+*.log.old
+
+# Certificates and keys
+*.cer
+*.pfx
+*.pem
+*.key

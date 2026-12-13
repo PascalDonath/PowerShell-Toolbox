@@ -1,0 +1,49 @@
+{
+  "TenantId": "00000000-0000-0000-0000-000000000000",
+  "ClientId": "00000000-0000-0000-0000-000000000000",
+  "CertificateThumbprint": "0000000000000000000000000000000000000000",
+  "CertificateStore": "LocalMachine",
+
+  "Webhook": {
+    "SecretName": "M365LicenseReport-Webhook",
+    "Vault": "LicReportVault",
+    "Url": ""
+  },
+
+  "StateFile": "C:\\ProgramData\\M365LicenseReport\\state.json",
+  "LogFile": "C:\\ProgramData\\M365LicenseReport\\report.log",
+
+  "Report": {
+    "Enabled": true,
+    "Days": [ "Monday" ],
+    "Hour": 8,
+    "Title": "📊 M365 License Report"
+  },
+
+  "Alert": {
+    "Enabled": true,
+    "Title": "🚨 M365 License Shortage"
+  },
+
+  "IncludeUnmappedSkus": false,
+
+  "SortOrder": [
+    "SPE_E5",
+    "SPE_E3",
+    "SPE_F1",
+    "O365_BUSINESS_PREMIUM"
+  ],
+
+  "Licenses": {
+    "SPE_E5":                  { "Name": "Microsoft 365 E5",                  "Threshold": 10 },
+    "SPE_E3":                  { "Name": "Microsoft 365 E3",                  "Threshold": 10 },
+    "SPE_F1":                  { "Name": "Microsoft 365 F3",                  "Threshold": 10 },
+    "ENTERPRISEPREMIUM":       { "Name": "Office 365 E5",                     "Threshold": 5 },
+    "ENTERPRISEPACK":          { "Name": "Office 365 E3",                     "Threshold": 5 },
+    "OFFICESUBSCRIPTION":      { "Name": "Microsoft 365 Apps for enterprise", "Threshold": 5 },
+    "O365_BUSINESS_PREMIUM":   { "Name": "Microsoft 365 Business Standard",   "Threshold": 3 },
+    "EMSPREMIUM":              { "Name": "Enterprise Mobility + Security E5", "Threshold": -1 },
+    "MCOEV":                   { "Name": "Teams Phone Standard",              "Threshold": -1 },
+    "PHONESYSTEM_VIRTUALUSER": { "Name": "Teams Phone Resource Account",      "Threshold": 0 }
+  }
+}

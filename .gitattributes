@@ -1,0 +1,6 @@
+# Normalize line endings; PowerShell files get CRLF on Windows checkouts
+* text=auto
+*.ps1  text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+*.png  binary
