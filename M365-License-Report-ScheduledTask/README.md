@@ -1,5 +1,7 @@
 # M365 License Report – Scheduled Task (local)
 
+**[⬇ Download M365-License-Report-ScheduledTask.zip](https://github.com/PascalDonath/PowerShell-Toolbox/releases/latest/download/M365-License-Report-ScheduledTask.zip)** – extract, then run `Install-M365LicenseReportGui.ps1` (wizard) or `Install-M365LicenseReport.ps1` (console). Details: [Option A](#option-a--setup-wizard-recommended), [Option B](#option-b--console-installer).
+
 Monitors Microsoft 365 license availability and posts Adaptive Cards to a Microsoft Teams channel. Runs **locally** as a scheduled task on a Windows host – no Azure subscription needed.
 
 - **Shortage alert** – sent once per SKU as soon as available units drop to or below a threshold. Re-armed automatically when the SKU recovers.
@@ -50,7 +52,7 @@ Available units = `prepaidUnits.enabled - consumedUnits`, matching the Microsoft
 - A Teams channel webhook: channel → **⋯ → Workflows → "Send webhook alerts to a channel"** → copy the URL (see [notes on the webhook](#webhook-notes))
 - Missing modules (`Microsoft.Graph.Authentication`, `SecretManagement`, `SecretStore`) are detected and installed on request
 
-**Download:** [M365-License-Report-ScheduledTask.zip](https://github.com/PascalDonath/PowerShell-Toolbox/releases/latest/download/M365-License-Report-ScheduledTask.zip) from the latest release (contains only this tool), or clone the repository:
+Use the [ZIP from the latest release](https://github.com/PascalDonath/PowerShell-Toolbox/releases/latest/download/M365-License-Report-ScheduledTask.zip) or clone the repository:
 
 ```powershell
 git clone https://github.com/PascalDonath/PowerShell-Toolbox.git
