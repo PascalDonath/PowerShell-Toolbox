@@ -1,9 +1,12 @@
 name: Release
 
-# Push a tag like v1.0.0 to publish a release with one ZIP per tool.
+# Bump VERSION and push to main: builds one ZIP per tool and publishes release v<VERSION>.
+# Every release contains all tools, so .../releases/latest/download/<Tool>.zip always works.
 on:
   push:
-    tags: [ 'v*' ]
+    branches: [ main ]
+    paths: [ VERSION ]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -15,16 +18,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build ZIPs (tool folder without tests)
+      - name: Read version
+        id: v
+        run: |
+          set -euo pipefail
+          version="v$(tr -d '[:space:]' < VERSION)"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid VERSION: $version"; exit 1; }
+          echo "tag=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if the release exists
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.v.outputs.tag }}" >/dev/null 2>&1; then echo "skip=true" >> "$GITHUB_OUTPUT"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build ZIPs (each tool folder without tests)
+        if: steps.exists.outputs.skip == 'false'
         run: |
           set -euo pipefail
           mkdir -p dist
-          for dir in M365-License-Report-ScheduledTask; do
+          for dir in */; do
+            dir="${dir%/}"
+            [ -f "$dir/README.md" ] || continue
             (cd "$dir" && zip -r -X "../dist/$dir.zip" . -x 'tests/*')
           done
           ls -l dist
 
       - name: Publish release
+        if: steps.exists.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: gh release create "${{ steps.v.outputs.tag }}" dist/*.zip --target "$GITHUB_SHA" --title "${{ steps.v.outputs.tag }}" --generate-notes
