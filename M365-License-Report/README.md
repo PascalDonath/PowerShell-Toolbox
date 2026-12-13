@@ -9,7 +9,10 @@ Monitors Microsoft 365 license availability and posts Adaptive Cards to a Micros
 - **Three ways to set it up** – graphical wizard, console installer for Server Core, or fully manual. Both installers create certificate, app registration, admin consent, config and scheduled task in one run.
 - Windows PowerShell 5.1 and PowerShell 7+.
 
-![Scheduled report and shortage alert in Teams](docs/teams-cards.png)
+| Scheduled report | Shortage alert |
+|---|---|
+| ![Scheduled license report in Teams](docs/teams-report.png) | ![License shortage alert in Teams](docs/teams-alert.png) |
+| All monitored licenses in your order, sent on the configured days. Licenses at or below their threshold are highlighted. | Sent once as soon as a license reaches its threshold. Re-armed automatically when the license recovers, so there is no alert spam. |
 
 ## How it works
 
@@ -65,8 +68,6 @@ Restarts itself elevated if needed. Seven pages: start and prerequisite check �
 All long-running steps run in a background runspace, so the window stays responsive.
 
 **Accessibility:** a **High contrast** switch in the sidebar changes all colors instantly; it is on automatically when Windows high contrast is active and then uses your Windows contrast colors. Text and controls meet WCAG 2.2 contrast, every control is reachable by keyboard with a visible focus outline, rows can be reordered with **Alt+Up / Alt+Down**, status changes are announced to screen readers, and animations are skipped when Windows animations are turned off.
-
-![Setup wizard: license selection](docs/setup-wizard.png)
 
 ## Option B – Console installer
 

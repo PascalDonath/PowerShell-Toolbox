@@ -172,7 +172,7 @@ function Get-Brush { param([string]$Key) $window.Resources[$Key] }
 $BrushXaml
 
     <!-- Keyboard focus: 2px outline like :focus-visible on pascal-donath.de -->
-    <Style x:Key="Focus">
+    <Style x:Key="FocusRing">
       <Setter Property="Control.Template">
         <Setter.Value>
           <ControlTemplate>
@@ -224,7 +224,7 @@ $BrushXaml
       <Setter Property="MinHeight" Value="38"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     </Style>
     <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Template" Value="{StaticResource PrimaryTemplate}"/>
@@ -314,7 +314,7 @@ $BrushXaml
       <Setter Property="Foreground" Value="{DynamicResource Text}"/>
       <Setter Property="Margin" Value="0,2,0,10"/>
       <Setter Property="MinHeight" Value="36"/>
-      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ComboBox">
@@ -354,7 +354,7 @@ $BrushXaml
       <Setter Property="Foreground" Value="{DynamicResource Text}"/>
       <Setter Property="Margin" Value="0,5,18,5"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
@@ -384,7 +384,7 @@ $BrushXaml
       <Setter Property="Foreground" Value="{DynamicResource Text}"/>
       <Setter Property="Margin" Value="0,5,0,5"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
@@ -414,7 +414,7 @@ $BrushXaml
         <Setter.Value>
           <ControlTemplate TargetType="Expander">
             <StackPanel>
-              <ToggleButton x:Name="Hdr" Cursor="Hand" FocusVisualStyle="{StaticResource Focus}" HorizontalAlignment="Left"
+              <ToggleButton x:Name="Hdr" Cursor="Hand" FocusVisualStyle="{StaticResource FocusRing}" HorizontalAlignment="Left"
                             IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
                             Content="{TemplateBinding Header}">
                 <ToggleButton.Template>
@@ -488,7 +488,7 @@ $BrushXaml
     </Style>
     <Style TargetType="Hyperlink">
       <Setter Property="Foreground" Value="{DynamicResource Link}"/>
-      <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     </Style>
     <Style TargetType="ProgressBar">
       <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
