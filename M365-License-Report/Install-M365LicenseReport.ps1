@@ -322,14 +322,15 @@ function Invoke-Install {
     Write-SetupLog 'Microsoft Graph sign-in (admin)' -Level Step
     $ctx = Connect-SetupGraph -Scopes $InstallScopes -TenantId $TenantId -UseDeviceCode:$UseDeviceCode
 
-    $existing = @(Find-LicenseReportApp -DisplayName $AppDisplayName)
-    if ($existing.Count) {
-        Write-SetupLog "An app registration named '$AppDisplayName' already exists ($($existing.Count)x, e.g. appId $($existing[0].appId))." -Level Warn
-        $fromTool = @($existing | Where-Object { -not (Test-LicenseReportAppOrigin -App $_) }).Count -eq 0
-        if (-not (Read-YesNo -Prompt 'Replace it (delete and create a new one)?' -Default $fromTool)) {
-            throw 'Aborted. Delete the app registration or use -AppDisplayName.'
-        }
+    $appPlan = Resolve-LicenseReportApp -Existing @(Find-LicenseReportApp -DisplayName $AppDisplayName)
+    while ($appPlan.Conflict) {
+        Write-SetupLog "An app registration named '$AppDisplayName' exists but was not created by this setup. It is left untouched." -Level Warn
+        $AppDisplayName = (Read-Host '   Other name for the app registration').Trim()
+        if (-not $AppDisplayName) { throw 'Aborted: no app name.' }
+        $appPlan = Resolve-LicenseReportApp -Existing @(Find-LicenseReportApp -DisplayName $AppDisplayName)
     }
+    if ($appPlan.Reuse) { Write-SetupLog "Existing app registration $($appPlan.Reuse.appId) is reused and gets the new certificate." }
+    if ($appPlan.Others.Count) { Write-SetupLog "$($appPlan.Others.Count) more app(s) with this name exist from earlier runs. They are not changed." -Level Detail }
 
     $skus = @(Get-TenantSku)
     if ($skus.Count -eq 0) { throw 'No subscribed SKUs found in the tenant.' }
@@ -343,7 +344,7 @@ function Invoke-Install {
 
     Write-SetupLog 'Summary' -Level Step
     Write-SetupLog "Tenant        : $($ctx.TenantId)"
-    Write-SetupLog "App           : $AppDisplayName (Graph Organization.Read.All, application)$(if ($existing.Count) { ' - replaces the existing one' })"
+    Write-SetupLog "App           : $AppDisplayName (Graph Organization.Read.All, application)$(if ($appPlan.Reuse) { " - reuses $($appPlan.Reuse.appId)" })"
     Write-SetupLog "Certificate   : $CertSubject, LocalMachine, $CertValidYears years, non-exportable"
     Write-SetupLog "Account       : $($cred.UserName)$(if ($account.Create) { ' (new local account)' } else { ' (existing)' }), gets 'Log on as a batch job'"
     Write-SetupLog "Install path  : $InstallPath"
@@ -363,11 +364,8 @@ function Invoke-Install {
     $cert = New-AuthCertificate -Subject $CertSubject -Years $CertValidYears -Account $cred.UserName
 
     Write-SetupLog 'App registration' -Level Step
-    if ($existing.Count) {
-        Remove-LicenseReportApp -App $existing
-        Remove-StaleAuthCertificate -Subject $CertSubject -KeepThumbprint $cert.Thumbprint
-    }
-    $app = New-LicenseReportApp -DisplayName $AppDisplayName -Certificate $cert -CertificateName "$CertSubject $($cert.NotAfter.ToString('yyyy-MM-dd'))"
+    $app = New-LicenseReportApp -DisplayName $AppDisplayName -Certificate $cert -CertificateName "$CertSubject $($cert.NotAfter.ToString('yyyy-MM-dd'))" -ExistingApp $appPlan.Reuse
+    Remove-StaleAuthCertificate -Subject $CertSubject -KeepThumbprint $cert.Thumbprint
 
     Write-SetupLog 'Files and configuration' -Level Step
     Install-ReportFile -SourcePath $PSScriptRoot -InstallPath $InstallPath -DataPath $DataPath -Account $cred.UserName
@@ -431,11 +429,11 @@ function Invoke-Uninstall {
         Write-SetupLog "Certificate   : $($current.CertificateThumbprint)"
     }
     Write-SetupLog "Folders       : $InstallPath, $DataPath"
+    Write-SetupLog 'Account       : deleted if this setup created it, otherwise it loses "Log on as a batch job"'
     if (-not (Read-YesNo -Prompt 'Remove all of this?' -Default $false)) { throw 'Aborted by user.' }
 
     if ($current) { $null = Connect-SetupGraph -Scopes $UninstallScopes -TenantId $current.TenantId -UseDeviceCode:$UseDeviceCode }
     Remove-LicenseReport -InstallPath $InstallPath -DataPath $DataPath -TaskName $TaskName -Config $current
-    Write-SetupLog 'The service account itself was not removed.' -Level Detail
 }
 
 #endregion

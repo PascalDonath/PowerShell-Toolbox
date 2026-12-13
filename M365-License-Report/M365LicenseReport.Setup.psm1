@@ -11,6 +11,7 @@
 $script:GraphAppId       = '00000003-0000-0000-c000-000000000000'
 $script:GraphAppRole     = 'Organization.Read.All'
 $script:SkuNameCsvUrl    = 'https://download.microsoft.com/download/e/3/e/e3e9faf2-f28b-490a-9ada-c6089a1fc5b0/Product%20names%20and%20service%20plan%20identifiers%20for%20licensing.csv'
+$script:ServiceAccountDescription = 'Runs the M365 License Report scheduled task'   # marks accounts created by setup
 $script:EngineModules    = @('Microsoft.Graph.Authentication', 'Microsoft.PowerShell.SecretManagement', 'Microsoft.PowerShell.SecretStore')
 $script:ReportScript     = 'Invoke-M365LicenseReport.ps1'
 $script:SecretScript     = 'Set-M365LicenseReportSecret.ps1'
@@ -145,6 +146,30 @@ function Resolve-ServiceAccountName {
     if ($Name -match '^\.\\(.+)$') { return "$ComputerName\$($Matches[1])" }
     if ($Name -notmatch '\\') { return "$ComputerName\$Name" }
     return $Name
+}
+
+function Remove-PrivilegeSid {
+    <# Pure: returns the SeBatchLogonRight value without the SID, or $null if it was not granted. #>
+    param([AllowEmptyString()][string]$CurrentValue, [Parameter(Mandatory)][string]$Sid)
+    $entries = @($CurrentValue -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($entries -notcontains "*$Sid") { return $null }
+    return (@($entries | Where-Object { $_ -ne "*$Sid" })) -join ','
+}
+
+function Resolve-LicenseReportApp {
+    <#
+        Pure: decides what to do with app registrations that already carry the chosen name.
+        Reuse   = first one created by these installers (gets the new certificate)
+        Conflict = only foreign apps with that name exist (pick another name)
+    #>
+    param([AllowEmptyCollection()][object[]]$Existing = @())
+    $own     = @($Existing | Where-Object { $_ -and (Test-LicenseReportAppOrigin -App $_) })
+    $foreign = @($Existing | Where-Object { $_ -and -not (Test-LicenseReportAppOrigin -App $_) })
+    [PSCustomObject]@{
+        Reuse    = if ($own.Count) { $own[0] } else { $null }
+        Others   = @($own | Select-Object -Skip 1)
+        Conflict = ($own.Count -eq 0 -and $foreign.Count -gt 0)
+    }
 }
 
 function Test-StoreAppAlias {
@@ -308,14 +333,20 @@ function Get-EngineExe {
     $path = $candidates | Where-Object { $_ -and (Test-Path $_) -and -not (Test-StoreAppAlias -Path $_) } | Select-Object -First 1
     if ($path) { return $path }
     if ($cmd -and (Test-StoreAppAlias -Path $cmd.Source)) {
-        throw "Only the Microsoft Store version of PowerShell 7 is installed. It runs only for your own account, not for a service account. Install it machine-wide ($(Get-PowerShell7InstallCommand)) or use Windows PowerShell 5.1."
+        throw "Only a per-user PowerShell 7 (Microsoft Store or MSIX, the only format since 7.7) is installed. A service account cannot start it. Install PowerShell 7.6 LTS for all users (MSI) or use Windows PowerShell 5.1."
     }
-    throw "PowerShell 7 (pwsh.exe) was not found. Install it machine-wide ($(Get-PowerShell7InstallCommand)) or use Windows PowerShell 5.1."
+    throw "PowerShell 7 (pwsh.exe) was not found for all users. Install PowerShell 7.6 LTS (MSI) or use Windows PowerShell 5.1."
 }
 
 function Get-PowerShell7InstallCommand {
-    <# Pure: command the user runs in an elevated console. winget installs the MSI machine-wide. #>
-    'winget install --id Microsoft.PowerShell --source winget'
+    <#
+        Pure: one-liner for an elevated console. Since 7.7 PowerShell ships only as MSIX (per user),
+        so it installs the newest 7.6 LTS MSI for all users. winget download verifies the hash and
+        also works when 7.7 is already installed (winget install would only try to upgrade it).
+    #>
+    '$v = (winget show --id Microsoft.PowerShell --source winget --versions | Select-String ''^\s*7\.6\.'' | Select-Object -First 1).Line.Trim(); ' +
+    '$d = "$env:TEMP\pwsh-lts"; winget download --id Microsoft.PowerShell --source winget --installer-type wix --version $v -d $d; ' +
+    'Start-Process msiexec.exe -Wait -ArgumentList "/i `"$((Get-ChildItem $d\*.msi)[0].FullName)`" /qb ADD_PATH=1 USE_MU=1 ENABLE_MU=1"'
 }
 
 function Test-PowerShell7Usable {
@@ -418,7 +449,7 @@ function New-LocalServiceAccount {
     if ($domain -ne $env:COMPUTERNAME) { throw "Only local accounts can be created here. Create '$full' in Active Directory first." }
     if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) { throw "Local account '$user' already exists." }
     New-LocalUser -Name $user -Password $Password -PasswordNeverExpires -UserMayNotChangePassword `
-        -Description 'Runs the M365 License Report scheduled task' | Out-Null
+        -Description $script:ServiceAccountDescription | Out-Null
     Write-SetupLog "Local account $full created." -Level Success
     return $full
 }
@@ -431,13 +462,13 @@ function Add-PrivilegeSid {
     return (@($entries) + "*$Sid") -join ','
 }
 
-function Grant-BatchLogonRight {
+function Set-BatchLogonRight {
     <#
-        Grants "Log on as a batch job" (SeBatchLogonRight) to the account via secedit.
+        Grants or revokes "Log on as a batch job" (SeBatchLogonRight) via secedit.
         Required for scheduled tasks that run whether the user is logged on or not.
         On domain-joined hosts a GPO may overwrite local user rights.
     #>
-    param([Parameter(Mandatory)][string]$Account)
+    param([Parameter(Mandatory)][string]$Account, [switch]$Revoke)
     $sid = (New-Object Security.Principal.NTAccount((Resolve-ServiceAccountName -Name $Account))).Translate([Security.Principal.SecurityIdentifier]).Value
     $tmp = Join-Path $env:TEMP ('lr-secedit-' + [guid]::NewGuid().ToString('N'))
     New-Item -Path $tmp -ItemType Directory -Force | Out-Null
@@ -447,8 +478,12 @@ function Grant-BatchLogonRight {
         if ($LASTEXITCODE -ne 0) { throw 'secedit export failed.' }
         $line = Select-String -Path $export -Pattern '^\s*SeBatchLogonRight\s*=\s*(.*)$' | Select-Object -First 1
         $current = if ($line) { $line.Matches[0].Groups[1].Value } else { '' }
-        $newValue = Add-PrivilegeSid -CurrentValue $current -Sid $sid
-        if (-not $newValue) { Write-SetupLog "$Account already has 'Log on as a batch job'." -Level Detail; return }
+        $newValue = if ($Revoke) { Remove-PrivilegeSid -CurrentValue $current -Sid $sid } else { Add-PrivilegeSid -CurrentValue $current -Sid $sid }
+        if ($null -eq $newValue) {
+            $state = if ($Revoke) { 'does not have' } else { 'already has' }
+            Write-SetupLog "$Account $state 'Log on as a batch job'." -Level Detail
+            return
+        }
 
         $inf = Join-Path $tmp 'apply.inf'
         @(
@@ -458,6 +493,7 @@ function Grant-BatchLogonRight {
         ) | Set-Content -Path $inf -Encoding Unicode
         $out = & secedit.exe /configure /db (Join-Path $tmp 'apply.sdb') /cfg $inf /areas USER_RIGHTS /quiet 2>&1
         if ($LASTEXITCODE -ne 0) { throw "secedit configure failed: $out" }
+        if ($Revoke) { Write-SetupLog "Revoked 'Log on as a batch job' from $Account." -Level Success; return }
         Write-SetupLog "Granted 'Log on as a batch job' to $Account." -Level Success
         if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
             Write-SetupLog 'Domain-joined host: a GPO for user rights may overwrite this. Grant it there if the task stops working.' -Level Warn
@@ -466,6 +502,38 @@ function Grant-BatchLogonRight {
     finally {
         Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+function Grant-BatchLogonRight {
+    param([Parameter(Mandatory)][string]$Account)
+    Set-BatchLogonRight -Account $Account
+}
+
+function Remove-ServiceAccountAccess {
+    <#
+        Uninstall: a local account created by this setup is deleted together with its profile
+        (and with it the SecretStore). Any other account only loses the batch logon right.
+    #>
+    param([Parameter(Mandatory)][string]$Account)
+    $full = Resolve-ServiceAccountName -Name $Account
+    $domain, $user = $full -split '\\', 2
+    try { Set-BatchLogonRight -Account $full -Revoke }
+    catch { Write-SetupLog "Batch logon right not revoked: $($_.Exception.Message)" -Level Warn }
+
+    $local = if ($domain -eq $env:COMPUTERNAME) { Get-LocalUser -Name $user -ErrorAction SilentlyContinue }
+    if ($local -and $local.Description -eq $script:ServiceAccountDescription) {
+        $sid = $local.SID.Value
+        Remove-LocalUser -SID $sid
+        Write-SetupLog "Local account $full deleted (created by this setup)." -Level Success
+        $userProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue
+        if ($userProfile) {
+            try { $userProfile | Remove-CimInstance -ErrorAction Stop; Write-SetupLog 'Profile and its SecretStore removed.' -Level Success }
+            catch { Write-SetupLog "Profile not removed ($($userProfile.LocalPath)): $($_.Exception.Message)" -Level Warn }
+        }
+        return $true
+    }
+    Write-SetupLog "$full was not created by this setup and was kept. Disable or delete it yourself if nothing else uses it." -Level Warn
+    return $false
 }
 
 #endregion
@@ -527,37 +595,30 @@ function Remove-StaleAuthCertificate {
     }
 }
 
-function New-LicenseReportApp {
-    <# App registration + service principal + admin consent for Organization.Read.All. #>
-    param(
-        [Parameter(Mandatory)][string]$DisplayName,
-        [Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
-        [string]$CertificateName = $Certificate.Subject
-    )
+function Get-GraphReadRole {
     $filter = [uri]::EscapeDataString("appId eq '$($script:GraphAppId)'")
     $graphSp = (Invoke-Graph -Uri "v1.0/servicePrincipals?`$select=id,appRoles&`$filter=$filter").value[0]
     $role = $graphSp.appRoles | Where-Object { $_.value -eq $script:GraphAppRole -and $_.allowedMemberTypes -contains 'Application' }
     if (-not $role) { throw "App role $($script:GraphAppRole) not found on Microsoft Graph." }
+    [PSCustomObject]@{ GraphSpId = $graphSp.id; RoleId = $role.id }
+}
 
-    $body = New-AppRegistrationBody -DisplayName $DisplayName -CertificateBase64 ([Convert]::ToBase64String($Certificate.RawData)) `
-        -CertificateName $CertificateName -AppRoleId $role.id
-    $app = Invoke-Graph -Method POST -Uri 'v1.0/applications' -Body $body
-    Write-SetupLog "Application created: appId $($app.appId)" -Level Success
+function Grant-LicenseReportConsent {
+    <# Ensures service principal + admin consent (app role assignment) for the app. Idempotent. #>
+    param([Parameter(Mandatory)][string]$AppId, [Parameter(Mandatory)]$Role)
+    $filter = [uri]::EscapeDataString("appId eq '$AppId'")
+    $sp = (Invoke-Graph -Uri "v1.0/servicePrincipals?`$select=id&`$filter=$filter").value | Select-Object -First 1
+    if (-not $sp) { $sp = Invoke-Graph -Method POST -Uri 'v1.0/servicePrincipals' -Body @{ appId = $AppId; tags = @('HideApp') } }
 
-    try {
-        $me = Invoke-Graph -Uri 'v1.0/me?$select=id'
-        Invoke-Graph -Method POST -Uri "v1.0/applications/$($app.id)/owners/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($me.id)" } | Out-Null
-        Write-SetupLog 'You were added as owner.' -Level Detail
-    }
-    catch { Write-SetupLog "Owner not set (may already be owner): $($_.Exception.Message)" -Level Detail }
+    $assigned = @((Invoke-Graph -Uri "v1.0/servicePrincipals/$($sp.id)/appRoleAssignments").value |
+        Where-Object { $_.appRoleId -eq $Role.RoleId -and $_.resourceId -eq $Role.GraphSpId })
+    if ($assigned.Count) { Write-SetupLog "Admin consent for $($script:GraphAppRole) already present." -Level Detail; return }
 
-    $sp = Invoke-Graph -Method POST -Uri 'v1.0/servicePrincipals' -Body @{ appId = $app.appId; tags = @('HideApp') }
-
-    # Admin consent = app role assignment; retry while the new service principal replicates
+    # Retry while a new service principal replicates
     for ($try = 1; $try -le 6; $try++) {
         try {
-            Invoke-Graph -Method POST -Uri "v1.0/servicePrincipals/$($graphSp.id)/appRoleAssignedTo" -Body @{
-                principalId = $sp.id; resourceId = $graphSp.id; appRoleId = $role.id
+            Invoke-Graph -Method POST -Uri "v1.0/servicePrincipals/$($Role.GraphSpId)/appRoleAssignedTo" -Body @{
+                principalId = $sp.id; resourceId = $Role.GraphSpId; appRoleId = $Role.RoleId
             } | Out-Null
             break
         }
@@ -567,6 +628,43 @@ function New-LicenseReportApp {
         }
     }
     Write-SetupLog "Admin consent granted for $($script:GraphAppRole)." -Level Success
+}
+
+function New-LicenseReportApp {
+    <#
+        App registration + service principal + admin consent for Organization.Read.All.
+        With -ExistingApp the registration is reused: certificate, permission and consent are
+        updated in place, so the client ID, sign-in logs and owners stay the same.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$DisplayName,
+        [Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
+        [string]$CertificateName = $Certificate.Subject,
+        $ExistingApp
+    )
+    $role = Get-GraphReadRole
+    $body = New-AppRegistrationBody -DisplayName $DisplayName -CertificateBase64 ([Convert]::ToBase64String($Certificate.RawData)) `
+        -CertificateName $CertificateName -AppRoleId $role.RoleId
+
+    if ($ExistingApp) {
+        # keyCredentials is replaced as a whole: the old certificate stops working
+        $body.Remove('signInAudience')
+        Invoke-Graph -Method PATCH -Uri "v1.0/applications/$($ExistingApp.id)" -Body $body | Out-Null
+        Write-SetupLog "Existing app registration reused: appId $($ExistingApp.appId) (new certificate, old one revoked)." -Level Success
+        $app = $ExistingApp
+    }
+    else {
+        $app = Invoke-Graph -Method POST -Uri 'v1.0/applications' -Body $body
+        Write-SetupLog "Application created: appId $($app.appId)" -Level Success
+        try {
+            $me = Invoke-Graph -Uri 'v1.0/me?$select=id'
+            Invoke-Graph -Method POST -Uri "v1.0/applications/$($app.id)/owners/`$ref" -Body @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($me.id)" } | Out-Null
+            Write-SetupLog 'You were added as owner.' -Level Detail
+        }
+        catch { Write-SetupLog "Owner not set (may already be owner): $($_.Exception.Message)" -Level Detail }
+    }
+
+    Grant-LicenseReportConsent -AppId $app.appId -Role $role
     return $app
 }
 
@@ -738,6 +836,8 @@ function Remove-LicenseReport {
         [Parameter(Mandatory)][string]$TaskName,
         $Config
     )
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $account = if ($task) { $task.Principal.UserId }
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     Write-SetupLog 'Task removed.' -Level Success
 
@@ -754,7 +854,11 @@ function Remove-LicenseReport {
 
     Remove-Item -Path $InstallPath, $DataPath -Recurse -Force -ErrorAction SilentlyContinue
     Write-SetupLog 'Folders removed.' -Level Success
-    Write-SetupLog "The webhook secret stays in the service account's vault (Remove-Secret as that account)." -Level Warn
+
+    $deleted = $false
+    if ($account) { $deleted = Remove-ServiceAccountAccess -Account $account }
+    else { Write-SetupLog 'Service account unknown (task not found). Check accounts with "Log on as a batch job" yourself.' -Level Warn }
+    if (-not $deleted) { Write-SetupLog "The webhook secret stays in the service account's vault (Remove-Secret as that account)." -Level Warn }
     Write-SetupLog 'Delete the Teams workflow as well, otherwise the webhook URL stays valid.' -Level Warn
 }
 

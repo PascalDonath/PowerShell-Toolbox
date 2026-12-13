@@ -170,6 +170,49 @@ Describe 'Add-PrivilegeSid' {
     }
 }
 
+Describe 'Remove-PrivilegeSid' {
+    It 'removes the SID and keeps the others' {
+        Remove-PrivilegeSid -CurrentValue '*S-1-5-32-544, *S-1-5-21-1-2-3-1001,*S-1-5-32-551' -Sid 'S-1-5-21-1-2-3-1001' | Should -Be '*S-1-5-32-544,*S-1-5-32-551'
+    }
+
+    It 'returns nothing when the SID was not granted' {
+        Remove-PrivilegeSid -CurrentValue '*S-1-5-32-544' -Sid 'S-1-5-21-1-2-3-1001' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Resolve-LicenseReportApp' {
+    BeforeAll {
+        $own     = [PSCustomObject]@{ appId = 'own-1'; description = 'Reads subscribed SKUs for license monitoring (x)' }
+        $own2    = [PSCustomObject]@{ appId = 'own-2'; description = 'Reads subscribed SKUs for license monitoring (y)' }
+        $foreign = [PSCustomObject]@{ appId = 'foreign'; description = 'Something else' }
+    }
+
+    It 'creates a new app when none exists' {
+        $r = Resolve-LicenseReportApp -Existing @()
+        $r.Reuse | Should -BeNullOrEmpty
+        $r.Conflict | Should -BeFalse
+    }
+
+    It 'reuses the first app created by this setup and reports the rest' {
+        $r = Resolve-LicenseReportApp -Existing @($own, $own2)
+        $r.Reuse.appId | Should -Be 'own-1'
+        $r.Others.Count | Should -Be 1
+        $r.Conflict | Should -BeFalse
+    }
+
+    It 'prefers an own app over a foreign one with the same name' {
+        $r = Resolve-LicenseReportApp -Existing @($foreign, $own)
+        $r.Reuse.appId | Should -Be 'own-1'
+        $r.Conflict | Should -BeFalse
+    }
+
+    It 'flags a conflict when only foreign apps exist' {
+        $r = Resolve-LicenseReportApp -Existing @($foreign)
+        $r.Reuse | Should -BeNullOrEmpty
+        $r.Conflict | Should -BeTrue
+    }
+}
+
 Describe 'Engine and task result helpers' {
     It 'detects Microsoft Store app aliases' {
         Test-StoreAppAlias -Path 'C:\Users\Pascal\AppData\Local\Microsoft\WindowsApps\pwsh.exe' | Should -BeTrue
@@ -190,8 +233,16 @@ Describe 'Engine and task result helpers' {
 }
 
 Describe 'Get-PowerShell7InstallCommand' {
-    It 'returns a machine-wide winget command for the official package' {
-        Get-PowerShell7InstallCommand | Should -Match '^winget install --id Microsoft\.PowerShell'
+    It 'installs the 7.6 LTS MSI from the official winget package' {
+        $cmd = Get-PowerShell7InstallCommand
+        $cmd | Should -Match '--id Microsoft\.PowerShell --source winget --installer-type wix'
+        $cmd | Should -Match '7\\\.6'
+    }
+
+    It 'is valid PowerShell' {
+        $err = $null
+        [System.Management.Automation.Language.Parser]::ParseInput((Get-PowerShell7InstallCommand), [ref]$null, [ref]$err) | Out-Null
+        $err.Count | Should -Be 0
     }
 }
 

@@ -645,7 +645,7 @@ $BrushXaml
               <Button x:Name="BtnModules" Content="Install missing modules" HorizontalAlignment="Left" Visibility="Collapsed"/>
               <StackPanel x:Name="PnlPwshHint" Visibility="Collapsed" Margin="0,4,0,0">
                 <TextBlock Style="{StaticResource Hint}"
-                           Text="The scheduled task needs PowerShell 7 installed for all users. The Microsoft Store version is not enough: it only runs for the account that installed it. Run this command in an elevated console, then click Check again."/>
+                           Text="The scheduled task needs PowerShell 7 installed for all users. The Microsoft Store version is not enough, and since 7.7 Microsoft ships PowerShell only in that per-user format (MSIX). This command installs the latest 7.6 LTS for all users next to it. Run it in an elevated console, then click Check again."/>
                 <Grid>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -888,8 +888,6 @@ $BrushXaml
           <StackPanel x:Name="PnlSummary" Margin="0,0,6,0" AutomationProperties.Name="Summary"/>
         </ScrollViewer>
         <StackPanel Grid.Row="2" Margin="0,10,0,0">
-          <CheckBox x:Name="ChkReplaceApp" Visibility="Collapsed" Foreground="{DynamicResource Warn}" FontWeight="SemiBold"
-                    Content="Replace the existing app registration with the same name (required to continue)"/>
           <CheckBox x:Name="ChkDryRun" Content="Run a test as the service account afterwards (DryRun, nothing posted to Teams)" IsChecked="True"/>
         </StackPanel>
       </Grid>
@@ -1252,7 +1250,6 @@ function Update-Summary {
         'Uninstall' {
             $ui.TxtSummaryLead.Text = 'Nothing has been removed yet. You will be asked to sign in to delete the app registration.'
             $ui.ChkDryRun.Visibility = 'Collapsed'
-            $ui.ChkReplaceApp.Visibility = 'Collapsed'
             $rows = @(, @('Scheduled task', $TaskName))
             if ($state.Current) {
                 $rows += , @('App registration', (New-UiValue -Text $state.Current.ClientId -Chips @(New-UiChip -Text 'recycle bin, 30 days' -Kind Muted)))
@@ -1261,10 +1258,10 @@ function Update-Summary {
             }
             $rows += , @('Install path', $ui.TxtInstallPath.Text)
             $rows += , @('Data path', $ui.TxtDataPath.Text)
+            $rows += , @('Service account', (New-UiValue -Text 'Deleted with its profile and vault' -Chips @(New-UiChip -Text 'if created by this setup' -Kind Muted)))
+            $rows += , @('Batch logon right', 'Revoked for any other account (the account itself is kept)')
             $panel.Children.Add((New-SummaryCard -Title 'Will be removed' -Rows $rows)) | Out-Null
             $panel.Children.Add((New-SummaryCard -Title 'Not removed' -Rows @(
-                , @('Service account', 'Remove it yourself if it is no longer needed')
-                , @('Webhook secret', "Stays in the service account's vault")
                 , @('Teams workflow', 'Delete it, otherwise the webhook URL stays valid')
             ))) | Out-Null
             return
@@ -1275,16 +1272,7 @@ function Update-Summary {
     $ui.TxtSummaryLead.Text = if ($install) { 'Nothing has been changed yet. Check the settings and click Install.' } else { 'Only config.json changes (a backup is kept). Check the settings and click Save.' }
     $ui.ChkDryRun.Visibility = if ($install) { 'Visible' } else { 'Collapsed' }
 
-    $existing = @($state.ExistingApp)
-    if ($install -and $existing.Count) {
-        $ui.ChkReplaceApp.Visibility = 'Visible'
-        if ($null -eq $ui.ChkReplaceApp.Tag) {
-            # Pre-tick only if it was created by this tool
-            $ui.ChkReplaceApp.IsChecked = @($existing | Where-Object { -not (Test-LicenseReportAppOrigin -App $_) }).Count -eq 0
-            $ui.ChkReplaceApp.Tag = 'init'
-        }
-    }
-    else { $ui.ChkReplaceApp.Visibility = 'Collapsed' }
+    $appPlan = Resolve-LicenseReportApp -Existing @($state.ExistingApp)
 
     # Microsoft 365
     $m365 = @(
@@ -1293,10 +1281,10 @@ function Update-Summary {
     )
     if ($install) {
         $appChips = @(New-UiChip -Text 'Organization.Read.All' -Kind Accent)
-        if ($existing.Count) {
-            # Short chip; full app IDs in the tooltip
-            $chip = New-UiChip -Text 'replaces existing app' -Kind Warn
-            $chip.ToolTip = 'Existing app registration(s): ' + (($existing | ForEach-Object { $_.appId }) -join ', ')
+        if ($appPlan.Reuse) {
+            # Same client ID, new certificate; app ID in the tooltip
+            $chip = New-UiChip -Text 'reuses existing app' -Kind Muted
+            $chip.ToolTip = "App registration $($appPlan.Reuse.appId) keeps its client ID and gets the new certificate."
             $appChips += $chip
         }
         $m365 += , @('App registration', (New-UiValue -Text $ui.TxtAppName.Text.Trim() -Chips $appChips))
@@ -1436,9 +1424,15 @@ function Start-SignIn {
         Import-SkuRow -Skus $result.Skus
         $script:state.ExistingApp = @($result.ExistingApp)
         $script:state.CheckedAppName = $ui.TxtAppName.Text.Trim()
-        if (@($result.ExistingApp).Count) {
-            # Not a problem: handled on the summary page, so only an info line
-            $ui.TxtSignInNote.Text = [string][char]0x2139 + "  An app registration named '$($ui.TxtAppName.Text)' already exists, e.g. from an earlier attempt. You can replace it or choose another name later."
+        $plan = Resolve-LicenseReportApp -Existing @($result.ExistingApp)
+        if ($plan.Reuse -or $plan.Conflict) {
+            # Info only: reuse is automatic, a foreign app just needs another name later
+            $ui.TxtSignInNote.Text = if ($plan.Reuse) {
+                [string][char]0x2139 + "  The app registration '$($ui.TxtAppName.Text)' from an earlier installation is reused: same client ID, new certificate."
+            }
+            else {
+                [string][char]0x2139 + "  An app registration named '$($ui.TxtAppName.Text)' exists but was not created by this setup. Choose another name on the App and account page."
+            }
             $ui.TxtSignInNote.Visibility = 'Visible'
         }
         else { $ui.TxtSignInNote.Visibility = 'Collapsed' }
@@ -1473,8 +1467,8 @@ function Test-Page {
             if (-not $ui.ChkReport.IsChecked -and -not $ui.ChkAlerts.IsChecked) { return 'Enable alerts, the report, or both.' }
         }
         5 {
-            if ($state.Mode -eq 'Install' -and @($state.ExistingApp).Count -and -not $ui.ChkReplaceApp.IsChecked) {
-                return 'Tick "Replace the existing app registration" or change the app name on the App and account page.'
+            if ($state.Mode -eq 'Install' -and (Resolve-LicenseReportApp -Existing @($state.ExistingApp)).Conflict) {
+                return 'An app registration with this name exists but was not created by this setup. Choose another name on the App and account page.'
             }
         }
         4 {
@@ -1617,15 +1611,14 @@ function Start-MainAction {
                 ReportDays      = @(Get-ReportDay)
                 ReportHour      = [int]$ui.CmbHour.SelectedIndex
                 DryRun          = [bool]$ui.ChkDryRun.IsChecked
-                ReplaceApp      = [bool]$ui.ChkReplaceApp.IsChecked
             }
             Start-Job2 -Arguments @{ S = $settings } -OnDone $onDone -Script {
                 param($S)
                 $ErrorActionPreference = 'Stop'
                 $cred = $S.Credential
-                $existing = @(Find-LicenseReportApp -DisplayName $S.AppDisplayName)
-                if ($existing.Count -and -not $S.ReplaceApp) {
-                    throw "An app registration named '$($S.AppDisplayName)' already exists. Replace it on the summary page or change the app name on the 'App and account' page."
+                $appPlan = Resolve-LicenseReportApp -Existing @(Find-LicenseReportApp -DisplayName $S.AppDisplayName)
+                if ($appPlan.Conflict) {
+                    throw "An app registration named '$($S.AppDisplayName)' exists but was not created by this setup. Choose another name on the 'App and account' page."
                 }
                 Write-SetupLog 'Service account' -Level Step
                 if ($S.CreateAccount) { $null = New-LocalServiceAccount -Name $cred.UserName -Password $cred.Password }
@@ -1634,11 +1627,8 @@ function Start-MainAction {
                 $cert = New-AuthCertificate -Subject $S.CertSubject -Years $S.CertYears -Account $cred.UserName
 
                 Write-SetupLog 'App registration' -Level Step
-                if ($existing.Count) {
-                    Remove-LicenseReportApp -App $existing
-                    Remove-StaleAuthCertificate -Subject $S.CertSubject -KeepThumbprint $cert.Thumbprint
-                }
-                $app = New-LicenseReportApp -DisplayName $S.AppDisplayName -Certificate $cert -CertificateName "$($S.CertSubject) $($cert.NotAfter.ToString('yyyy-MM-dd'))"
+                $app = New-LicenseReportApp -DisplayName $S.AppDisplayName -Certificate $cert -CertificateName "$($S.CertSubject) $($cert.NotAfter.ToString('yyyy-MM-dd'))" -ExistingApp $appPlan.Reuse
+                Remove-StaleAuthCertificate -Subject $S.CertSubject -KeepThumbprint $cert.Thumbprint
 
                 Write-SetupLog 'Files and configuration' -Level Step
                 Install-ReportFile -SourcePath $S.SourcePath -InstallPath $S.InstallPath -DataPath $S.DataPath -Account $cred.UserName
@@ -1723,7 +1713,6 @@ $window.Add_Closing({
     }
 })
 
-$ui.TxtAppName.Add_TextChanged({ $ui.ChkReplaceApp.Tag = $null })
 $ui.TxtTenant.Add_TextChanged({
     if ($script:state.SignedIn) { $script:state.SignedIn = $false; Set-SignInStatus 'Tenant changed - sign in again.' Neutral; Show-Page }
 })
