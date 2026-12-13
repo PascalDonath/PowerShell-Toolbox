@@ -644,7 +644,7 @@ $BrushXaml
               </ComboBox>
               <Button x:Name="BtnModules" Content="Install missing modules" HorizontalAlignment="Left" Visibility="Collapsed"/>
               <Button x:Name="BtnInstallPwsh" Content="Install PowerShell 7 for all users" HorizontalAlignment="Left" Visibility="Collapsed"
-                      ToolTip="winget install Microsoft.PowerShell --scope machine"/>
+                      ToolTip="winget, or the official MSI from GitHub with Microsoft signature check"/>
             </StackPanel>
           </Border>
         </StackPanel>

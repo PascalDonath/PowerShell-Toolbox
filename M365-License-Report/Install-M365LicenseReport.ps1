@@ -294,7 +294,7 @@ function Assert-Ready {
     catch {
         if ($Engine -ne 'pwsh') { throw }
         Write-SetupLog $_.Exception.Message -Level Warn
-        if (-not (Read-YesNo -Prompt 'Install PowerShell 7 for all users now (winget)?')) { throw 'Aborted. Use -Engine powershell or install PowerShell 7 machine-wide.' }
+        if (-not (Read-YesNo -Prompt 'Install PowerShell 7 for all users now (winget or official MSI)?')) { throw 'Aborted. Use -Engine powershell or install PowerShell 7 machine-wide.' }
         Install-PowerShell7
     }
 
