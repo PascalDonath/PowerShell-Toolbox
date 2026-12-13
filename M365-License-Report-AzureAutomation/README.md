@@ -51,7 +51,6 @@ A license is marked as soon as its available units **reach the threshold or drop
 | **Check interval** – preview of all check times | **Resources** – region, naming template, single names |
 | ![Tags and hardening](docs/wizard-resources-tags.png) | ![Summary](docs/wizard-summary.png) |
 | **Tags and hardening** – policy findings, optional tags | **Summary** – pre-flight check by Azure Policy |
-
 | ![Done](docs/wizard-done.png) | |
 | **Run** – deployment log, test job, buttons for another report or a DryRun | |
 
