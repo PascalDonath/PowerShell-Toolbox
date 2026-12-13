@@ -822,9 +822,7 @@ $BrushXaml
               <StackPanel Orientation="Horizontal">
                 <ComboBox x:Name="CmbInterval" Width="170" AutomationProperties.Name="Check interval"/>
                 <TextBox x:Name="TxtIntervalCustom" Width="90" MaxLength="5" Margin="8,0,0,0" Visibility="Collapsed" VerticalContentAlignment="Center"
-                         Height="{Binding ActualHeight, ElementName=CmbInterval}" AutomationProperties.Name="Custom check interval in minutes"/>
-                <TextBlock x:Name="LblIntervalUnit" Text="minutes (5 to 44640)" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"
-                           Foreground="{DynamicResource Muted}"/>
+                         Height="{Binding ActualHeight, ElementName=CmbInterval}" AutomationProperties.Name="Custom check interval in minutes" ToolTip="Minutes"/>
               </StackPanel>
             </StackPanel>
           </Border>
@@ -1999,7 +1997,6 @@ function Update-IntervalCustom {
     $custom = $ui.CmbInterval.SelectedItem -eq $IntervalCustom
     $vis = if ($custom) { 'Visible' } else { 'Collapsed' }
     $ui.TxtIntervalCustom.Visibility = $vis
-    $ui.LblIntervalUnit.Visibility = $vis
     if ($custom -and -not $ui.TxtIntervalCustom.Text) { $ui.TxtIntervalCustom.Text = '45' }
     if ($custom) { $null = $ui.TxtIntervalCustom.Focus() }
 }
