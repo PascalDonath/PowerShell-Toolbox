@@ -156,7 +156,21 @@ $ThemeName = if ([Windows.SystemParameters]::HighContrast) { 'HighContrast' } el
 $T = Get-ThemeToken -Name $ThemeName
 # Every color is a window resource, used via DynamicResource, so the theme can switch at runtime
 $BrushXaml = ($T.GetEnumerator() | Sort-Object Key | ForEach-Object { "    <SolidColorBrush x:Key=`"$($_.Key)`" Color=`"$($_.Value)`"/>" }) -join "`n"
-function Get-Brush { param([string]$Key) $window.Resources[$Key] }
+function New-ThemeBrush {
+    <# Frozen SolidColorBrush from a hex token (explicit types, no implicit conversion). #>
+    param([Parameter(Mandatory)][string]$Hex)
+    $color = [Windows.Media.Color][Windows.Media.ColorConverter]::ConvertFromString($Hex)
+    $brush = [Windows.Media.SolidColorBrush]::new($color)
+    $brush.Freeze()
+    return , $brush
+}
+
+function Get-Brush {
+    param([string]$Key)
+    $value = $window.Resources[$Key]
+    if ($value -is [Windows.Media.Brush]) { return , $value }
+    return , (New-ThemeBrush -Hex $script:T[$Key])
+}
 
 #endregion
 
@@ -1608,10 +1622,10 @@ function Move-SkuRow {
     $ui.GridSkus.UpdateLayout()
     $container = $ui.GridSkus.ItemContainerGenerator.ContainerFromItem($Item)
     if (-not $container) { return }
-    $brush = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($T.SelBg))
+    $brush = [Windows.Media.SolidColorBrush]::new([Windows.Media.Color][Windows.Media.ColorConverter]::ConvertFromString($T.SelBg))
     $container.Background = $brush
     $anim = New-Object Windows.Media.Animation.ColorAnimation
-    $anim.To = [Windows.Media.ColorConverter]::ConvertFromString($T.Surface)
+    $anim.To = [Windows.Media.Color][Windows.Media.ColorConverter]::ConvertFromString($T.Surface)
     $anim.Duration = [Windows.Duration][TimeSpan]::FromMilliseconds(700)
     $anim.Add_Completed({ $container.ClearValue([Windows.Controls.Control]::BackgroundProperty) }.GetNewClosure())
     $brush.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $anim)
@@ -1745,15 +1759,32 @@ function Set-Theme {
     param([ValidateSet('Default', 'HighContrast')][string]$Name)
     $script:ThemeName = $Name
     $script:T = Get-ThemeToken -Name $Name
-    foreach ($k in $script:T.Keys) {
-        $window.Resources[$k] = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($script:T[$k]))
+    foreach ($k in @($script:T.Keys)) {
+        $window.Resources.Remove($k)
+        # Pass the unwrapped .NET object: WPF would otherwise receive the PSObject wrapper and fail
+        $brush = New-ThemeBrush -Hex $script:T[$k]
+        $window.Resources.Add($k, $brush.psobject.BaseObject)
     }
     # Colors set in code are re-applied
     Show-Page
     if ($script:state.Status) { Set-SignInStatus -Text $script:state.Status.Text -Kind $script:state.Status.Kind }
 }
 $ui.ChkContrast.IsChecked = $ThemeName -eq 'HighContrast'
-$ui.ChkContrast.Add_Click({ Set-Theme -Name $(if ($ui.ChkContrast.IsChecked) { 'HighContrast' } else { 'Default' }) })
+$ui.ChkContrast.Add_Click({
+    try { Set-Theme -Name $(if ($ui.ChkContrast.IsChecked) { 'HighContrast' } else { 'Default' }) }
+    catch {
+        [Windows.MessageBox]::Show("Could not switch the color scheme: $($_.Exception.Message)", 'M365 License Report', 'OK', 'Warning') | Out-Null
+    }
+})
+
+# Last line of defense: show unexpected UI errors instead of closing the wizard
+$window.Dispatcher.Add_UnhandledException({
+    param($s, $e)
+    $e.Handled = $true
+    $msg = $e.Exception.Message
+    if ($e.Exception.InnerException) { $msg += "`n`n" + $e.Exception.InnerException.Message }
+    [Windows.MessageBox]::Show("Unexpected error:`n`n$msg", 'M365 License Report', 'OK', 'Error') | Out-Null
+})
 Show-Page
 $null = $window.ShowDialog()
 
