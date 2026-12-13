@@ -7,7 +7,7 @@ Monitors Microsoft 365 license availability and posts Adaptive Cards to a Micros
 - **App-only auth** against Microsoft Graph with a certificate. No client secret, no user account, least privilege (`Organization.Read.All`).
 - **No secrets in files** – the webhook URL lives in the service account's SecretManagement vault.
 - **Three ways to set it up** – graphical wizard, console installer for Server Core, or fully manual. Both installers create certificate, app registration, admin consent, config and scheduled task in one run.
-- Windows PowerShell 5.1 and PowerShell 7+.
+- Windows PowerShell 5.1 and PowerShell 7+. The wizard prefers PowerShell 7 when it is installed for all users, since Microsoft deprecated Windows PowerShell 5.1 in 2026.
 
 | Scheduled report | Shortage alert |
 |---|---|
@@ -248,7 +248,7 @@ Register-ScheduledTask -TaskName 'M365 License Report' -Action $action -Trigger 
 
 | Symptom | Cause / fix |
 |---|---|
-| `0x80070002` with PowerShell 7 as task engine | PowerShell 7 from the Microsoft Store is a per-user app alias the service account cannot start. Install it machine-wide (`winget install Microsoft.PowerShell`) or use Windows PowerShell 5.1. The installers detect this up front |
+| `0x80070002` with PowerShell 7 as task engine | Only the Microsoft Store version of PowerShell 7 is installed. It is a per-user app alias the service account cannot start. Install it for all users (`winget install --id Microsoft.PowerShell --source winget` in an elevated console) or use Windows PowerShell 5.1 |
 | Installer: `Consent missing for scope(s)` | Sign in with an account that may consent to the listed delegated scopes |
 | Task does not start, event 101/104 with error `2147943785` | `0x80070569`: account lacks **Log on as a batch job**. The installers grant it; on domain-joined hosts check the user rights GPO |
 | Installer: `Storing the secret failed` | Service account lacks **Log on as a batch job**, or wrong password. See `setup.log` in the data folder |

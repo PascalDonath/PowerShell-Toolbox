@@ -308,63 +308,19 @@ function Get-EngineExe {
     $path = $candidates | Where-Object { $_ -and (Test-Path $_) -and -not (Test-StoreAppAlias -Path $_) } | Select-Object -First 1
     if ($path) { return $path }
     if ($cmd -and (Test-StoreAppAlias -Path $cmd.Source)) {
-        throw 'PowerShell 7 is installed from the Microsoft Store. That version only runs for your own account, not for a service account. Install it machine-wide (winget install Microsoft.PowerShell) or use Windows PowerShell 5.1.'
+        throw "Only the Microsoft Store version of PowerShell 7 is installed. It runs only for your own account, not for a service account. Install it machine-wide ($(Get-PowerShell7InstallCommand)) or use Windows PowerShell 5.1."
     }
-    throw 'PowerShell 7 (pwsh.exe) was not found. Install it (winget install Microsoft.PowerShell) or use Windows PowerShell 5.1.'
+    throw "PowerShell 7 (pwsh.exe) was not found. Install it machine-wide ($(Get-PowerShell7InstallCommand)) or use Windows PowerShell 5.1."
 }
 
-function Install-PowerShell7 {
-    <#
-        Installs PowerShell 7 machine-wide. Needed when only the Microsoft Store version exists,
-        which a service account cannot start.
-          1. winget (MSI package from the winget source)
-          2. Fallback: official MSI from the PowerShell GitHub release, Microsoft signature verified
-    #>
-    $target = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
-    if (Test-Path $target) { Write-SetupLog 'PowerShell 7 is already installed machine-wide.' -Level Success; return }
-
-    $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-    if ($winget) {
-        Write-SetupLog 'Installing PowerShell 7 for all users via winget (usually 1-3 minutes)...'
-        $prevEnc = [Console]::OutputEncoding
-        try {
-            [Console]::OutputEncoding = [Text.Encoding]::UTF8   # winget writes UTF-8; avoids broken umlauts
-            $out = & $winget.Source install --id Microsoft.PowerShell --exact --source winget --scope machine --silent `
-                --accept-package-agreements --accept-source-agreements 2>&1
-        }
-        finally { [Console]::OutputEncoding = $prevEnc }
-        if (Test-Path $target) { Write-SetupLog "PowerShell 7 installed: $target" -Level Success; return }
-        $tail = ($out | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch '^[\s\-\\|/]+$' } | Select-Object -Last 1) -join ' '
-        Write-SetupLog ("winget could not install it ({0}): {1}. Trying the official MSI." -f (ConvertTo-TaskResultText -Code $LASTEXITCODE), $tail) -Level Warn
-    }
-
-    Install-PowerShell7Msi
-    if (-not (Test-Path $target)) { throw "PowerShell 7 was not found at $target after the installation." }
-    Write-SetupLog "PowerShell 7 installed: $target" -Level Success
+function Get-PowerShell7InstallCommand {
+    <# Pure: command the user runs in an elevated console. winget installs the MSI machine-wide. #>
+    'winget install --id Microsoft.PowerShell --source winget'
 }
 
-function Install-PowerShell7Msi {
-    <# Downloads the latest stable MSI from GitHub, verifies the Microsoft signature, installs silently for all users. #>
-    $ProgressPreference = 'SilentlyContinue'   # progress rendering makes Invoke-WebRequest very slow in 5.1
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/PowerShell/releases/latest' -UseBasicParsing -TimeoutSec 30
-    $asset = $release.assets | Where-Object { $_.name -match "^PowerShell-[\d.]+-win-$arch\.msi$" } | Select-Object -First 1
-    if (-not $asset) { throw "No MSI for win-$arch found in release $($release.tag_name)." }
-
-    $msi = Join-Path $env:TEMP $asset.name
-    Write-SetupLog "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB) from GitHub..."
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $msi -UseBasicParsing -TimeoutSec 600
-    try {
-        $sig = Get-AuthenticodeSignature -FilePath $msi
-        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
-            throw "Signature check failed ($($sig.Status), $($sig.SignerCertificate.Subject)). Installation aborted."
-        }
-        Write-SetupLog 'Microsoft signature verified. Installing silently...' -Level Detail
-        $p = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /quiet /norestart ADD_PATH=1 USE_MU=1 ENABLE_MU=1" -Wait -PassThru
-        if ($p.ExitCode -notin 0, 3010) { throw "msiexec failed with exit code $($p.ExitCode)." }
-    }
-    finally { Remove-Item -Path $msi -Force -ErrorAction SilentlyContinue }
+function Test-PowerShell7Usable {
+    <# True if a machine-wide PowerShell 7 exists that a service account can start. #>
+    try { $null = Get-EngineExe -Engine pwsh; $true } catch { $false }
 }
 
 function Get-MissingEngineModule {

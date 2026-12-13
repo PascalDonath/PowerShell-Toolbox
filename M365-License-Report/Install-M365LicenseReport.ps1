@@ -294,8 +294,9 @@ function Assert-Ready {
     catch {
         if ($Engine -ne 'pwsh') { throw }
         Write-SetupLog $_.Exception.Message -Level Warn
-        if (-not (Read-YesNo -Prompt 'Install PowerShell 7 for all users now (winget or official MSI)?')) { throw 'Aborted. Use -Engine powershell or install PowerShell 7 machine-wide.' }
-        Install-PowerShell7
+        Write-SetupLog 'Run this in an elevated console, then start the installer again:' -Level Detail
+        Write-Host "    $(Get-PowerShell7InstallCommand)" -ForegroundColor Cyan
+        throw 'PowerShell 7 is not usable for the scheduled task. Install it machine-wide or use -Engine powershell.'
     }
 
     $missing = Get-MissingEngineModule -Engine $Engine

@@ -189,6 +189,12 @@ Describe 'Engine and task result helpers' {
     }
 }
 
+Describe 'Get-PowerShell7InstallCommand' {
+    It 'returns a machine-wide winget command for the official package' {
+        Get-PowerShell7InstallCommand | Should -Match '^winget install --id Microsoft\.PowerShell'
+    }
+}
+
 Describe 'New-AppRegistrationBody' {
     BeforeAll {
         $body = New-AppRegistrationBody -DisplayName 'Test' -CertificateBase64 'QUJD' -CertificateName 'CN=Test' -AppRoleId 'role-id'
