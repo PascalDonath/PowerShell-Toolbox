@@ -1125,7 +1125,7 @@ function New-UiChip {
     param([string]$Text, [ValidateSet('Accent', 'Muted', 'Warn')][string]$Kind = 'Accent')
     $bd = New-Object Windows.Controls.Border
     $bd.CornerRadius = 999
-    $bd.Padding = '9,2,9,3'
+    $bd.Padding = '10,3,10,4'
     $bd.Margin = '8,2,0,2'
     $bd.BorderThickness = 1
     $bd.VerticalAlignment = 'Center'
@@ -1268,7 +1268,12 @@ function Update-Summary {
     )
     if ($install) {
         $appChips = @(New-UiChip -Text 'Organization.Read.All' -Kind Accent)
-        if ($existing.Count) { $appChips += New-UiChip -Text "replaces $($existing[0].appId.Substring(0, 8))" -Kind Warn }
+        if ($existing.Count) {
+            # Short chip; full app IDs in the tooltip
+            $chip = New-UiChip -Text 'replaces existing app' -Kind Warn
+            $chip.ToolTip = 'Existing app registration(s): ' + (($existing | ForEach-Object { $_.appId }) -join ', ')
+            $appChips += $chip
+        }
         $m365 += , @('App registration', (New-UiValue -Text $ui.TxtAppName.Text.Trim() -Chips $appChips))
         $m365 += , @('Certificate', (New-UiValue -Text $CertSubject -Chips @(
             (New-UiChip -Text "$($ui.CmbCertYears.SelectedItem) years" -Kind Muted),
