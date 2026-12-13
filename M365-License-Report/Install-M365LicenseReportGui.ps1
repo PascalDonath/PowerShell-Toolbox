@@ -348,7 +348,8 @@ $BrushXaml
                 </ToggleButton.Template>
               </ToggleButton>
               <ContentPresenter IsHitTestVisible="False" Margin="10,6,32,6" VerticalAlignment="Center"
-                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
               <Popup IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="None">
                 <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource InputBorder}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,2,0,0"
                         MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="280">
@@ -801,7 +802,7 @@ $BrushXaml
             <StackPanel>
               <TextBlock Text="Check interval" Style="{StaticResource Label}"/>
               <TextBlock Style="{StaticResource Hint}" Text="How often the scheduled task checks the licenses. Determines how fast an alert arrives."/>
-              <ComboBox x:Name="CmbInterval" AutomationProperties.Name="Check interval in minutes" Width="160" HorizontalAlignment="Left"/>
+              <ComboBox x:Name="CmbInterval" ItemStringFormat="{}{0} minutes" AutomationProperties.Name="Check interval in minutes" Width="160" HorizontalAlignment="Left"/>
             </StackPanel>
           </Border>
         </StackPanel>
@@ -849,7 +850,7 @@ $BrushXaml
                 <TextBlock Text="Data path (state, logs)" Style="{StaticResource Label}"/>
                 <TextBox x:Name="TxtDataPath" AutomationProperties.Name="Data path"/>
                 <TextBlock Text="Certificate lifetime (years)" Style="{StaticResource Label}"/>
-                <ComboBox x:Name="CmbCertYears" AutomationProperties.Name="Certificate lifetime in years" Width="120" HorizontalAlignment="Left"/>
+                <ComboBox x:Name="CmbCertYears" ItemStringFormat="{}{0} years" AutomationProperties.Name="Certificate lifetime in years" Width="120" HorizontalAlignment="Left"/>
               </StackPanel>
             </Border>
           </Expander>
