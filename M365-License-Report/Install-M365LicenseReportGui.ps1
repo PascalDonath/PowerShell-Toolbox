@@ -868,10 +868,12 @@ $BrushXaml
           <TextBlock Text="Summary" Style="{StaticResource H1}"/>
           <TextBlock x:Name="TxtSummaryLead" Style="{StaticResource Lead}" Margin="0,0,0,10"/>
         </StackPanel>
-        <TextBox x:Name="TxtSummary" AutomationProperties.Name="Summary" Grid.Row="1" VerticalContentAlignment="Top" IsReadOnly="True" FontFamily="Cascadia Mono, Consolas" FontSize="12.5" Margin="0"
-                 VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" Padding="12,10"/>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False">
+          <StackPanel x:Name="PnlSummary" Margin="0,0,6,0" AutomationProperties.Name="Summary"/>
+        </ScrollViewer>
         <StackPanel Grid.Row="2" Margin="0,10,0,0">
-          <CheckBox x:Name="ChkReplaceApp" Visibility="Collapsed" Foreground="{DynamicResource Warn}" FontWeight="SemiBold"/>
+          <CheckBox x:Name="ChkReplaceApp" Visibility="Collapsed" Foreground="{DynamicResource Warn}" FontWeight="SemiBold"
+                    Content="Replace the existing app registration with the same name (required to continue)"/>
           <CheckBox x:Name="ChkDryRun" Content="Run a test as the service account afterwards (DryRun, nothing posted to Teams)" IsChecked="True"/>
         </StackPanel>
       </Grid>
@@ -1103,63 +1105,201 @@ function Update-AccountMode {
     } else { 'The wizard grants the account the right "Log on as a batch job", nothing else.' }
 }
 
+#region Summary cards
+
+function New-UiText {
+    <# TextBlock whose color follows the theme (resource reference, so the contrast switch updates it). #>
+    param([string]$Text, [string]$Color = 'Text', [double]$Size = 13.5, [string]$Weight = 'Normal', [switch]$NoWrap)
+    $tb = New-Object Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.FontSize = $Size
+    $tb.FontWeight = $Weight
+    $tb.TextWrapping = if ($NoWrap) { 'NoWrap' } else { 'Wrap' }
+    $tb.VerticalAlignment = 'Center'
+    $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Color)
+    return , $tb
+}
+
+function New-UiChip {
+    <# Small pill like .status on pascal-donath.de. Kind: Accent, Muted, Warn. #>
+    param([string]$Text, [ValidateSet('Accent', 'Muted', 'Warn')][string]$Kind = 'Accent')
+    $bd = New-Object Windows.Controls.Border
+    $bd.CornerRadius = 999
+    $bd.Padding = '9,2,9,3'
+    $bd.Margin = '8,2,0,2'
+    $bd.BorderThickness = 1
+    $bd.VerticalAlignment = 'Center'
+    $bd.HorizontalAlignment = 'Left'
+    $bg = @{ Accent = 'AccentSoft'; Muted = 'Tint'; Warn = 'WarnSoft' }[$Kind]
+    $fg = @{ Accent = 'Link'; Muted = 'Muted'; Warn = 'Warn' }[$Kind]
+    $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $bg)
+    $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($Kind -eq 'Muted') { 'Border' } else { $fg }))
+    $bd.Child = New-UiText -Text $Text -Color $fg -Size 12 -Weight 'SemiBold' -NoWrap
+    return , $bd
+}
+
+function New-UiValue {
+    <# Value cell: text plus optional chips in a wrap panel. #>
+    param([string]$Text, [object[]]$Chips = @(), [string]$Color = 'Text')
+    $wp = New-Object Windows.Controls.WrapPanel
+    $wp.Children.Add((New-UiText -Text $Text -Color $Color)) | Out-Null
+    foreach ($c in $Chips) { if ($c) { $wp.Children.Add($c) | Out-Null } }
+    return , $wp
+}
+
+function New-SummaryCard {
+    <# Card with a title and label/value rows. $Rows: list of @(label, value element or string). #>
+    param([string]$Title, [object[]]$Rows, [Windows.UIElement]$Body)
+    $card = New-Object Windows.Controls.Border
+    $card.Style = $window.FindResource('Card')
+    $stack = New-Object Windows.Controls.StackPanel
+    $head = New-UiText -Text $Title -Size 15 -Weight 'SemiBold'
+    $head.Margin = '0,0,0,10'
+    $stack.Children.Add($head) | Out-Null
+
+    if ($Rows) {
+        $grid = New-Object Windows.Controls.Grid
+        $c0 = New-Object Windows.Controls.ColumnDefinition; $c0.Width = '170'
+        $c1 = New-Object Windows.Controls.ColumnDefinition; $c1.Width = '*'
+        $grid.ColumnDefinitions.Add($c0); $grid.ColumnDefinitions.Add($c1)
+        $r = 0
+        foreach ($row in $Rows) {
+            $rd = New-Object Windows.Controls.RowDefinition; $rd.Height = 'Auto'
+            $grid.RowDefinitions.Add($rd)
+            $label = New-UiText -Text $row[0] -Color 'Muted'
+            $label.Margin = '0,5,12,5'
+            $label.VerticalAlignment = 'Top'
+            $value = if ($row[1] -is [Windows.UIElement]) { $row[1] } else { New-UiValue -Text ([string]$row[1]) }
+            $value.Margin = '0,3,0,3'
+            [Windows.Controls.Grid]::SetRow($label, $r); [Windows.Controls.Grid]::SetRow($value, $r)
+            [Windows.Controls.Grid]::SetColumn($value, 1)
+            $grid.Children.Add($label) | Out-Null
+            $grid.Children.Add($value) | Out-Null
+            [Windows.Automation.AutomationProperties]::SetName($value, $row[0])
+            $r++
+        }
+        $stack.Children.Add($grid) | Out-Null
+    }
+    if ($Body) { $stack.Children.Add($Body) | Out-Null }
+    $card.Child = $stack
+    [Windows.Automation.AutomationProperties]::SetName($card, $Title)
+    return , $card
+}
+
+function New-LicenseSummary {
+    <# License list in report order: number, name, available/total, chip. #>
+    param($Rows)
+    $grid = New-Object Windows.Controls.Grid
+    foreach ($w in '30', '*', '120', 'Auto') { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = $w; $grid.ColumnDefinitions.Add($cd) }
+    $i = 0
+    foreach ($r in $Rows) {
+        $rd = New-Object Windows.Controls.RowDefinition; $rd.Height = 'Auto'
+        $grid.RowDefinitions.Add($rd)
+        $line = New-Object Windows.Controls.Border
+        $line.BorderThickness = $(if ($i -gt 0) { '0,1,0,0' } else { '0' })
+        $line.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'Border')
+        [Windows.Controls.Grid]::SetRow($line, $i); [Windows.Controls.Grid]::SetColumnSpan($line, 4)
+        $grid.Children.Add($line) | Out-Null
+
+        $cells = @(
+            (New-UiText -Text "$($i + 1)." -Color 'Muted'),
+            (New-UiText -Text $r.Name -Weight 'SemiBold'),
+            (New-UiText -Text ('{0:N0} / {1:N0}' -f $r.Available, $r.Total) -Color 'Muted' -NoWrap),
+            $(if ($r.Threshold -lt 0) { New-UiChip -Text 'report only' -Kind Muted } else { New-UiChip -Text ("alert at {0} {1}" -f [char]0x2264, $r.Threshold) })
+        )
+        for ($c = 0; $c -lt 4; $c++) {
+            $cell = $cells[$c]
+            $cell.Margin = if ($c -eq 3) { '8,7,0,7' } else { '0,8,8,8' }
+            if ($c -eq 2) { $cell.HorizontalAlignment = 'Right'; $cell.Margin = '0,8,12,8' }
+            [Windows.Controls.Grid]::SetRow($cell, $i); [Windows.Controls.Grid]::SetColumn($cell, $c)
+            $grid.Children.Add($cell) | Out-Null
+        }
+        $i++
+    }
+    return , $grid
+}
+
 function Update-Summary {
-    $lines = New-Object System.Collections.Generic.List[string]
+    $panel = $ui.PnlSummary
+    $panel.Children.Clear()
+    $yes = [string][char]0x2714 + '  '
     switch ($state.Mode) {
         'Uninstall' {
-            $ui.TxtSummaryLead.Text = 'The following will be removed. The app registration goes to the Entra recycle bin (30 days). You will be asked to sign in.'
-            $lines.Add("Scheduled task : $TaskName")
-            if ($state.Current) {
-                $lines.Add("App (client) id: $($state.Current.ClientId)")
-                $lines.Add("Certificate    : $($state.Current.CertificateThumbprint)")
-                $lines.Add("Tenant         : $($state.Current.TenantId)")
-            }
-            $lines.Add("Folders        : $($ui.TxtInstallPath.Text), $($ui.TxtDataPath.Text)")
-            $lines.Add('')
-            $lines.Add('Not removed    : service account, webhook secret in its vault, Teams workflow')
+            $ui.TxtSummaryLead.Text = 'Nothing has been removed yet. You will be asked to sign in to delete the app registration.'
             $ui.ChkDryRun.Visibility = 'Collapsed'
-        }
-        default {
-            $ui.TxtSummaryLead.Text = if ($state.Mode -eq 'Install') { 'Nothing has been changed yet. Check the settings and click Install.' } else { 'Only config.json is changed (a backup is kept). Click Save.' }
-            $ui.ChkDryRun.Visibility = if ($state.Mode -eq 'Install') { 'Visible' } else { 'Collapsed' }
-            $existing = @($state.ExistingApp)
-            if ($state.Mode -eq 'Install' -and $existing.Count) {
-                $ui.ChkReplaceApp.Visibility = 'Visible'
-                $ui.ChkReplaceApp.Content = "Replace the existing app registration '$($existing[0].displayName)' ($($existing.Count)x, e.g. appId $($existing[0].appId)) - required to continue"
-                if ($null -eq $ui.ChkReplaceApp.Tag) {
-                    # Pre-tick only if it was created by this tool
-                    $ui.ChkReplaceApp.IsChecked = @($existing | Where-Object { -not (Test-LicenseReportAppOrigin -App $_) }).Count -eq 0
-                    $ui.ChkReplaceApp.Tag = 'init'
-                }
+            $ui.ChkReplaceApp.Visibility = 'Collapsed'
+            $rows = @(, @('Scheduled task', $TaskName))
+            if ($state.Current) {
+                $rows += , @('App registration', (New-UiValue -Text $state.Current.ClientId -Chips @(New-UiChip -Text 'recycle bin, 30 days' -Kind Muted)))
+                $rows += , @('Certificate', $state.Current.CertificateThumbprint)
+                $rows += , @('Tenant', $state.Current.TenantId)
             }
-            else { $ui.ChkReplaceApp.Visibility = 'Collapsed' }
-            $lines.Add("Tenant         : $($state.TenantId)  (signed in as $($state.Account))")
-            if ($state.Mode -eq 'Install') {
-                $accMode = if ($ui.RbAccNew.IsChecked) { 'new local account' } else { 'existing' }
-                $lines.Add("App            : $($ui.TxtAppName.Text)  (Graph Organization.Read.All, application)")
-                $lines.Add("Certificate    : $CertSubject, LocalMachine, $($ui.CmbCertYears.SelectedItem) years, non-exportable key")
-                $lines.Add("Service account: $(Get-AccountName)  ($accMode, gets 'Log on as a batch job')")
-                $lines.Add("Install path   : $($ui.TxtInstallPath.Text)")
-                $lines.Add("Data path      : $($ui.TxtDataPath.Text)")
-                $lines.Add("Task           : '$TaskName' every $($ui.CmbInterval.SelectedItem) min ($(Get-Engine))")
-                $lines.Add("Webhook        : stored in vault '$VaultName' of the service account")
-            }
-            $lines.Add('')
-            $lines.Add('Licenses (report order):')
-            $sel = Get-SelectedRow
-            $n = 0
-            foreach ($r in $sel) {
-                $n++
-                $thr = if ($r.Threshold -lt 0) { 'report only' } else { "alert at <= $($r.Threshold)" }
-                $lines.Add(('  {0,2}. {1,-42} {2,-14} {3}' -f $n, $r.Name, "$($r.Available)/$($r.Total)", $thr))
-            }
-            $lines.Add('')
-            $lines.Add("Shortage alerts: $(if ($ui.ChkAlerts.IsChecked) { 'on' } else { 'off' })")
-            $lines.Add("Report         : $(if ($ui.ChkReport.IsChecked) { "$((Get-ReportDay) -join ', ') from $($ui.CmbHour.SelectedItem)" } else { 'off' })")
+            $rows += , @('Install path', $ui.TxtInstallPath.Text)
+            $rows += , @('Data path', $ui.TxtDataPath.Text)
+            $panel.Children.Add((New-SummaryCard -Title 'Will be removed' -Rows $rows)) | Out-Null
+            $panel.Children.Add((New-SummaryCard -Title 'Not removed' -Rows @(
+                , @('Service account', 'Remove it yourself if it is no longer needed')
+                , @('Webhook secret', "Stays in the service account's vault")
+                , @('Teams workflow', 'Delete it, otherwise the webhook URL stays valid')
+            ))) | Out-Null
+            return
         }
     }
-    $ui.TxtSummary.Text = $lines -join "`r`n"
+
+    $install = $state.Mode -eq 'Install'
+    $ui.TxtSummaryLead.Text = if ($install) { 'Nothing has been changed yet. Check the settings and click Install.' } else { 'Only config.json changes (a backup is kept). Check the settings and click Save.' }
+    $ui.ChkDryRun.Visibility = if ($install) { 'Visible' } else { 'Collapsed' }
+
+    $existing = @($state.ExistingApp)
+    if ($install -and $existing.Count) {
+        $ui.ChkReplaceApp.Visibility = 'Visible'
+        if ($null -eq $ui.ChkReplaceApp.Tag) {
+            # Pre-tick only if it was created by this tool
+            $ui.ChkReplaceApp.IsChecked = @($existing | Where-Object { -not (Test-LicenseReportAppOrigin -App $_) }).Count -eq 0
+            $ui.ChkReplaceApp.Tag = 'init'
+        }
+    }
+    else { $ui.ChkReplaceApp.Visibility = 'Collapsed' }
+
+    # Microsoft 365
+    $m365 = @(
+        , @('Tenant', $state.TenantId)
+        , @('Signed in as', $state.Account)
+    )
+    if ($install) {
+        $appChips = @(New-UiChip -Text 'Organization.Read.All' -Kind Accent)
+        if ($existing.Count) { $appChips += New-UiChip -Text "replaces $($existing[0].appId.Substring(0, 8))" -Kind Warn }
+        $m365 += , @('App registration', (New-UiValue -Text $ui.TxtAppName.Text.Trim() -Chips $appChips))
+        $m365 += , @('Certificate', (New-UiValue -Text $CertSubject -Chips @(
+            (New-UiChip -Text "$($ui.CmbCertYears.SelectedItem) years" -Kind Muted),
+            (New-UiChip -Text 'non-exportable key' -Kind Muted))))
+    }
+    $panel.Children.Add((New-SummaryCard -Title 'Microsoft 365' -Rows $m365)) | Out-Null
+
+    # This computer
+    if ($install) {
+        $accChip = if ($ui.RbAccNew.IsChecked) { 'new local account' } else { 'existing' }
+        $panel.Children.Add((New-SummaryCard -Title 'This computer' -Rows @(
+            , @('Service account', (New-UiValue -Text (Get-AccountName) -Chips @((New-UiChip -Text $accChip -Kind Muted), (New-UiChip -Text 'batch logon right' -Kind Muted))))
+            , @('Scheduled task', (New-UiValue -Text $TaskName -Chips @((New-UiChip -Text "every $($ui.CmbInterval.SelectedItem) min" -Kind Accent), (New-UiChip -Text (Get-Engine) -Kind Muted))))
+            , @('Install path', $ui.TxtInstallPath.Text.Trim())
+            , @('Data path', $ui.TxtDataPath.Text.Trim())
+        ))) | Out-Null
+    }
+
+    # Licenses
+    $sel = @(Get-SelectedRow)
+    $panel.Children.Add((New-SummaryCard -Title "Licenses ($($sel.Count), in report order)" -Body (New-LicenseSummary -Rows $sel))) | Out-Null
+
+    # Alerts and report
+    $alerts = if ($ui.ChkAlerts.IsChecked) { New-UiValue -Text "${yes}On" -Chips @(New-UiChip -Text 'once per shortage' -Kind Muted) } else { 'Off' }
+    $report = if ($ui.ChkReport.IsChecked) { "${yes}$((Get-ReportDay) -join ', ') from $($ui.CmbHour.SelectedItem)" } else { 'Off' }
+    $ar = @(, @('Shortage alerts', $alerts)); $ar += , @('Scheduled report', $report)
+    if ($install) { $ar += , @('Webhook URL', (New-UiValue -Text "Vault '$VaultName' of the service account" -Chips @(New-UiChip -Text 'encrypted' -Kind Accent))) }
+    $panel.Children.Add((New-SummaryCard -Title 'Alerts and report' -Rows $ar)) | Out-Null
 }
+
+#endregion
 
 function Import-SkuRow {
     <# Fills the grid from Graph SKUs; uses current config for defaults and order when reconfiguring. #>
