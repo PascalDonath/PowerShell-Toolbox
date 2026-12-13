@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          for dir in M365-License-Report; do
+          for dir in M365-License-Report-ScheduledTask; do
             (cd "$dir" && zip -r -X "../dist/$dir.zip" . -x 'tests/*')
           done
           ls -l dist

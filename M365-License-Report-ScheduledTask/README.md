@@ -1,6 +1,6 @@
-# M365 License Report
+# M365 License Report – Scheduled Task (local)
 
-Monitors Microsoft 365 license availability and posts Adaptive Cards to a Microsoft Teams channel.
+Monitors Microsoft 365 license availability and posts Adaptive Cards to a Microsoft Teams channel. Runs **locally** as a scheduled task on a Windows host – no Azure subscription needed.
 
 - **Shortage alert** – sent once per SKU as soon as available units drop to or below a threshold. Re-armed automatically when the SKU recovers.
 - **Scheduled report** – full license table on the configured weekday(s) at or after the configured hour, priority licenses on top.
@@ -50,11 +50,11 @@ Available units = `prepaidUnits.enabled - consumedUnits`, matching the Microsoft
 - A Teams channel webhook: channel → **⋯ → Workflows → "Send webhook alerts to a channel"** → copy the URL (see [notes on the webhook](#webhook-notes))
 - Missing modules (`Microsoft.Graph.Authentication`, `SecretManagement`, `SecretStore`) are detected and installed on request
 
-**Download:** [M365-License-Report.zip](https://github.com/PascalDonath/PowerShell-Toolbox/releases/latest/download/M365-License-Report.zip) from the latest release (contains only this tool), or clone the repository:
+**Download:** [M365-License-Report-ScheduledTask.zip](https://github.com/PascalDonath/PowerShell-Toolbox/releases/latest/download/M365-License-Report-ScheduledTask.zip) from the latest release (contains only this tool), or clone the repository:
 
 ```powershell
 git clone https://github.com/PascalDonath/PowerShell-Toolbox.git
-cd .\PowerShell-Toolbox\M365-License-Report
+cd .\PowerShell-Toolbox\M365-License-Report-ScheduledTask
 ```
 
 > **Downloaded as ZIP?** Windows marks every extracted file as "from the internet" and PowerShell asks before running each one. Unblock the ZIP *before* extracting (right-click → Properties → **Unblock**) or run `Get-ChildItem -Recurse | Unblock-File` in the extracted folder. The installers also unblock their own sibling files after the first prompt. A `git clone` is not affected.

@@ -14,7 +14,7 @@ Every tool follows the same rules:
 
 | Tool | Description |
 |---|---|
-| [M365-License-Report](M365-License-Report/) | License monitoring with Teams alerts on shortages and a scheduled report. Interactive installer creates certificate, app registration, admin consent and scheduled task. |
+| [M365-License-Report-ScheduledTask](M365-License-Report-ScheduledTask/) | Runs locally as a scheduled task on a Windows host. License monitoring with Teams alerts on shortages and a scheduled report. Interactive installer creates certificate, app registration, admin consent and scheduled task. |
 
 ## Run the tests
 

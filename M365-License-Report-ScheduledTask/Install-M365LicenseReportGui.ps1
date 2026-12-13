@@ -602,7 +602,7 @@ $BrushXaml
           <TextBlock Foreground="{DynamicResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,14"
                      Text="App-only Graph access with certificate. Webhook URL stored in the service account's SecretStore."/>
           <TextBlock FontSize="12.5" Margin="0,0,0,4">
-            <Hyperlink x:Name="LnkDocs" NavigateUri="https://github.com/PascalDonath/PowerShell-Toolbox/tree/main/M365-License-Report" FontWeight="SemiBold">Documentation</Hyperlink>
+            <Hyperlink x:Name="LnkDocs" NavigateUri="https://github.com/PascalDonath/PowerShell-Toolbox/tree/main/M365-License-Report-ScheduledTask" FontWeight="SemiBold">Documentation</Hyperlink>
           </TextBlock>
           <TextBlock FontSize="12" Foreground="{DynamicResource Muted}" TextWrapping="Wrap">
             <Run Text="by Pascal Donath &#xB7; "/><Hyperlink x:Name="LnkSite" NavigateUri="https://tools.pascal-donath.de/">tools.pascal-donath.de</Hyperlink>
