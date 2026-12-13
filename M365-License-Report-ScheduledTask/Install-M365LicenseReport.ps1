@@ -375,7 +375,7 @@ function Invoke-Install {
     Write-SetupLog "Account       : $($cred.UserName)$(if ($account.Create) { ' (new local account)' } else { ' (existing)' }), gets 'Log on as a batch job'"
     Write-SetupLog "Install path  : $InstallPath"
     Write-SetupLog "Data path     : $DataPath"
-    Write-SetupLog "Task          : '$TaskName' every $IntervalMinutes min ($Engine)"
+    Write-SetupLog "Task          : '$TaskName' $(Format-ReportTaskPlan -Plan (Get-ReportTaskPlan -AlertEnabled $schedule.AlertEnabled -ReportEnabled $schedule.ReportEnabled -IntervalMinutes $IntervalMinutes -ReportDays $schedule.Days -ReportHour $schedule.Hour)) ($Engine)"
     Write-SetupLog "Licenses      : $(($selection.Licenses | ForEach-Object { "$($_.Name) [$($_.Threshold)]" }) -join ', ')"
     Write-SetupLog "Priority      : $(if ($selection.SortOrder) { $selection.SortOrder -join ' > ' } else { 'alphabetical' })"
     Write-SetupLog "Alerts        : $($schedule.AlertEnabled)"
@@ -406,7 +406,8 @@ function Invoke-Install {
         -TaskName $TaskName -Engine $Engine -VaultName $VaultName -SecretName $SecretName
 
     Write-SetupLog 'Scheduled task' -Level Step
-    Register-ReportTask -Credential $cred -InstallPath $InstallPath -TaskName $TaskName -IntervalMinutes $IntervalMinutes -Engine $Engine
+    Register-ReportTask -Credential $cred -InstallPath $InstallPath -TaskName $TaskName -IntervalMinutes $IntervalMinutes -Engine $Engine `
+        -AlertEnabled $schedule.AlertEnabled -ReportEnabled $schedule.ReportEnabled -ReportDays $schedule.Days -ReportHour $schedule.Hour
 
     Write-SetupLog 'Test' -Level Step
     $testArgs = @{ Credential = $cred; InstallPath = $InstallPath; DataPath = $DataPath; TaskName = $TaskName; Engine = $Engine }
@@ -439,6 +440,8 @@ function Invoke-Reconfigure {
     $updated = Update-ReportConfig -Current $current -Licenses $selection.Licenses -SortOrder $selection.SortOrder `
         -AlertEnabled $schedule.AlertEnabled -ReportEnabled $schedule.ReportEnabled -ReportDays $schedule.Days -ReportHour $schedule.Hour
     Save-ReportConfig -Config $updated -Path $configPath -Backup
+    Set-ReportTaskSchedule -TaskName $TaskName -IntervalMinutes $IntervalMinutes -AlertEnabled $schedule.AlertEnabled `
+        -ReportEnabled $schedule.ReportEnabled -ReportDays $schedule.Days -ReportHour $schedule.Hour
     Write-SetupLog 'Done' -Level Step
     Write-SetupLog "Backup: $configPath.bak. Takes effect on the next task run."
 }

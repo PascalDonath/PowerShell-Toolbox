@@ -190,6 +190,31 @@ Describe 'Check interval helpers' {
     }
 }
 
+Describe 'Get-ReportTaskPlan' {
+    It 'alerts only: repeat, no weekly trigger' {
+        $p = Get-ReportTaskPlan -AlertEnabled $true -ReportEnabled $false -IntervalMinutes 30
+        $p.RepeatMinutes | Should -Be 30
+        $p.WeeklyAt | Should -BeNullOrEmpty
+    }
+
+    It 'report only: weekly trigger at HH:01, no repeat' {
+        $p = Get-ReportTaskPlan -AlertEnabled $false -ReportEnabled $true -ReportDays @('Monday', 'Thursday') -ReportHour 8
+        $p.RepeatMinutes | Should -BeNullOrEmpty
+        $p.WeeklyAt | Should -Be '08:01'
+        $p.WeeklyDays.Count | Should -Be 2
+    }
+
+    It 'both: repeat plus weekly so long intervals never miss the report' {
+        $p = Get-ReportTaskPlan -AlertEnabled $true -ReportEnabled $true -IntervalMinutes 1440 -ReportDays @('Sunday') -ReportHour 17
+        $p.RepeatMinutes | Should -Be 1440
+        $p.WeeklyAt | Should -Be '17:01'
+    }
+
+    It 'refuses a plan without any trigger' {
+        { Get-ReportTaskPlan -AlertEnabled $false -ReportEnabled $true -ReportDays @() } | Should -Throw
+    }
+}
+
 Describe 'Remove-PrivilegeSid' {
     It 'removes the SID and keeps the others' {
         Remove-PrivilegeSid -CurrentValue '*S-1-5-32-544, *S-1-5-21-1-2-3-1001,*S-1-5-32-551' -Sid 'S-1-5-21-1-2-3-1001' | Should -Be '*S-1-5-32-544,*S-1-5-32-551'

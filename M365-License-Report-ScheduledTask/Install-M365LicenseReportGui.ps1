@@ -818,8 +818,11 @@ $BrushXaml
           <Border Style="{StaticResource Card}">
             <StackPanel>
               <TextBlock Text="Check interval (minutes)" Style="{StaticResource Label}"/>
-              <TextBlock Style="{StaticResource Hint}" Text="How often the scheduled task checks the licenses. Determines how fast an alert arrives. Pick a value or type your own, 5 to 1440."/>
-              <ComboBox x:Name="CmbInterval" IsEditable="True" IsTextSearchEnabled="False" AutomationProperties.Name="Check interval in minutes" Width="160" HorizontalAlignment="Left"/>
+              <TextBlock x:Name="TxtIntervalHint" Style="{StaticResource Hint}" Text="How often the task checks for shortages. Determines how fast an alert arrives. Type any value from 5 to 1440 or pick a preset."/>
+              <StackPanel Orientation="Horizontal">
+                <TextBox x:Name="TxtInterval" Text="15" Width="90" MaxLength="4" AutomationProperties.Name="Check interval in minutes"/>
+                <ComboBox x:Name="CmbIntervalPreset" Width="150" Margin="8,0,0,0" AutomationProperties.Name="Check interval presets"/>
+              </StackPanel>
             </StackPanel>
           </Border>
         </StackPanel>
@@ -1133,6 +1136,13 @@ function Update-LicenseCount {
     if ($sel.Count -and $state.Flow[$state.Index] -eq 2) { $ui.TxtError.Text = '' }
 }
 
+function Get-UiInterval { if ($ui.ChkAlerts.IsChecked) { ConvertTo-IntervalMinute -Text $ui.TxtInterval.Text } else { 15 } }
+
+function Get-UiTaskPlan {
+    Get-ReportTaskPlan -AlertEnabled ([bool]$ui.ChkAlerts.IsChecked) -ReportEnabled ([bool]$ui.ChkReport.IsChecked) `
+        -IntervalMinutes (Get-UiInterval) -ReportDays @(Get-ReportDay) -ReportHour ([int]$ui.CmbHour.SelectedIndex)
+}
+
 function Get-ReportDay {
     @('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday') | Where-Object { $ui["Day$_"].IsChecked }
 }
@@ -1346,7 +1356,7 @@ function Update-Summary {
         $accChip = if ($ui.RbAccNew.IsChecked) { 'new local account' } else { 'existing' }
         $panel.Children.Add((New-SummaryCard -Title 'This computer' -Rows @(
             , @('Service account', (New-UiValue -Text (Get-AccountName) -Chips @((New-UiChip -Text $accChip -Kind Muted), (New-UiChip -Text 'batch logon right' -Kind Muted))))
-            , @('Scheduled task', (New-UiValue -Text $TaskName -Chips @((New-UiChip -Text "every $(ConvertTo-IntervalMinute -Text $ui.CmbInterval.Text) min" -Kind Accent), (New-UiChip -Text (Get-Engine) -Kind Muted))))
+            , @('Scheduled task', (New-UiValue -Text $TaskName -Chips @((New-UiChip -Text (Format-ReportTaskPlan -Plan (Get-UiTaskPlan)) -Kind Accent), (New-UiChip -Text (Get-Engine) -Kind Muted))))
             , @('Install path', $ui.TxtInstallPath.Text.Trim())
             , @('Data path', $ui.TxtDataPath.Text.Trim())
         ))) | Out-Null
@@ -1512,7 +1522,7 @@ function Test-Page {
         3 {
             if ($ui.ChkReport.IsChecked -and @(Get-ReportDay).Count -eq 0) { return 'Select at least one report day.' }
             if (-not $ui.ChkReport.IsChecked -and -not $ui.ChkAlerts.IsChecked) { return 'Enable alerts, the report, or both.' }
-            try { $null = ConvertTo-IntervalMinute -Text $ui.CmbInterval.Text } catch { return $_.Exception.Message }
+            if ($ui.ChkAlerts.IsChecked) { try { $null = ConvertTo-IntervalMinute -Text $ui.TxtInterval.Text } catch { return $_.Exception.Message } }
         }
         5 {
             if ($state.Mode -eq 'Install' -and (Resolve-LicenseReportApp -Existing @($state.ExistingApp)).Conflict) {
@@ -1555,7 +1565,8 @@ function Move-Next {
         $state.Current = if (Test-Path $cfgPath) { Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
         Update-CertChoice
         $taskInterval = Get-ReportTaskInterval -TaskName $TaskName
-        if ($taskInterval) { $ui.CmbInterval.Text = [string]$taskInterval }   # show what the installed task really uses
+        if ($taskInterval) { $ui.TxtInterval.Text = [string]$taskInterval }   # show what the installed task really uses
+        Update-IntervalState
         if ($state.Mode -eq 'Reconfigure' -and -not $state.Current) { $ui.TxtError.Text = "No installation found at $cfgPath."; return }
         if ($state.Mode -eq 'Install' -and $state.Current) {
             $answer = [Windows.MessageBox]::Show('An installation already exists. Continue and overwrite it?', 'M365 License Report', 'YesNo', 'Warning')
@@ -1652,7 +1663,7 @@ function Start-MainAction {
                 DataPath        = $dataPath
                 SourcePath      = $PSScriptRoot
                 TaskName        = $TaskName
-                IntervalMinutes = (ConvertTo-IntervalMinute -Text $ui.CmbInterval.Text)
+                IntervalMinutes = (Get-UiInterval)
                 Engine          = $engine
                 VaultName       = $VaultName
                 SecretName      = $SecretName
@@ -1694,7 +1705,8 @@ function Start-MainAction {
                     -TaskName $S.TaskName -Engine $S.Engine -VaultName $S.VaultName -SecretName $S.SecretName
 
                 Write-SetupLog 'Scheduled task' -Level Step
-                Register-ReportTask -Credential $cred -InstallPath $S.InstallPath -TaskName $S.TaskName -IntervalMinutes $S.IntervalMinutes -Engine $S.Engine
+                Register-ReportTask -Credential $cred -InstallPath $S.InstallPath -TaskName $S.TaskName -IntervalMinutes $S.IntervalMinutes -Engine $S.Engine `
+                    -AlertEnabled $S.AlertEnabled -ReportEnabled $S.ReportEnabled -ReportDays $S.ReportDays -ReportHour $S.ReportHour
 
                 if ($S.DryRun) {
                     Write-SetupLog 'Test (DryRun as service account)' -Level Step
@@ -1713,7 +1725,7 @@ function Start-MainAction {
                 Path = (Join-Path $installPath 'config.json'); Current = $state.Current; Sel = $sel
                 Alert = [bool]$ui.ChkAlerts.IsChecked; Report = [bool]$ui.ChkReport.IsChecked
                 Days = @(Get-ReportDay); Hour = [int]$ui.CmbHour.SelectedIndex
-                TaskName = $TaskName; Interval = (ConvertTo-IntervalMinute -Text $ui.CmbInterval.Text)
+                TaskName = $TaskName; Interval = (Get-UiInterval)
             } -Script {
                 param($Path, $Current, $Sel, $Alert, $Report, $Days, $Hour, $TaskName, $Interval)
                 $ErrorActionPreference = 'Stop'
@@ -1722,7 +1734,7 @@ function Start-MainAction {
                     -AlertEnabled $Alert -ReportEnabled $Report -ReportDays $Days -ReportHour $Hour
                 Save-ReportConfig -Config $updated -Path $Path -Backup
                 Write-SetupLog "Backup: $Path.bak. Takes effect on the next task run." -Level Detail
-                Set-ReportTaskInterval -TaskName $TaskName -IntervalMinutes $Interval
+                Set-ReportTaskSchedule -TaskName $TaskName -IntervalMinutes $Interval -AlertEnabled $Alert -ReportEnabled $Report -ReportDays $Days -ReportHour $Hour
                 return 'ok'
             }
         }
@@ -1966,8 +1978,28 @@ $ui.TxtAppName.Text     = $AppDisplayName
 $ui.TxtAccount.Text     = $DefaultAccount
 0..23 | ForEach-Object { $null = $ui.CmbHour.Items.Add(('{0:00}:00' -f $_)) }
 $ui.CmbHour.SelectedIndex = 8
-5, 10, 15, 30, 60, 120, 240, 1440 | ForEach-Object { $null = $ui.CmbInterval.Items.Add($_) }
-$ui.CmbInterval.Text = '15'
+$ui.CmbIntervalPreset.Items.Add('Presets...') | Out-Null
+5, 10, 15, 30, 60, 120, 240, 1440 | ForEach-Object { $null = $ui.CmbIntervalPreset.Items.Add("$_ minutes") }
+$ui.CmbIntervalPreset.SelectedIndex = 0
+$ui.CmbIntervalPreset.Add_SelectionChanged({
+    if ($ui.CmbIntervalPreset.SelectedIndex -gt 0) {
+        $ui.TxtInterval.Text = ($ui.CmbIntervalPreset.SelectedItem -split ' ')[0]
+        $ui.CmbIntervalPreset.SelectedIndex = 0
+    }
+})
+
+function Update-IntervalState {
+    # Report only: the task runs at the report times, no interval needed
+    $alerts = [bool]$ui.ChkAlerts.IsChecked
+    $ui.TxtInterval.IsEnabled = $alerts
+    $ui.CmbIntervalPreset.IsEnabled = $alerts
+    $ui.TxtIntervalHint.Text = if ($alerts) {
+        'How often the task checks for shortages. Determines how fast an alert arrives. Type any value from 5 to 1440 or pick a preset.'
+    }
+    else { 'Alerts are off: the task only runs on the report days at the report hour, no interval needed.' }
+}
+$ui.ChkAlerts.Add_Click({ Update-IntervalState })
+Update-IntervalState
 1..5 | ForEach-Object { $null = $ui.CmbCertYears.Items.Add($_) }
 $ui.CmbCertYears.SelectedItem = $CertValidYears
 Update-AccountMode

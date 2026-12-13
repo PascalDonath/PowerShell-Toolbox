@@ -200,6 +200,29 @@ function ConvertTo-IntervalMinute {
     return $value
 }
 
+function Get-ReportTaskPlan {
+    <#
+        Pure: which triggers the task needs.
+        Alerts on  -> repeat every IntervalMinutes.
+        Report on  -> also weekly on the report days at HH:01, so the report is never missed with long intervals.
+        Report only -> weekly trigger alone: a handful of runs per month instead of one every few minutes.
+    #>
+    param(
+        [bool]$AlertEnabled = $true,
+        [bool]$ReportEnabled = $false,
+        [ValidateRange(5, 1440)][int]$IntervalMinutes = 15,
+        [string[]]$ReportDays = @(),
+        [ValidateRange(0, 23)][int]$ReportHour = 8
+    )
+    $weekly = $ReportEnabled -and @($ReportDays).Count -gt 0
+    if (-not $AlertEnabled -and -not $weekly) { throw 'Enable alerts, the report, or both.' }
+    [PSCustomObject]@{
+        RepeatMinutes = if ($AlertEnabled) { $IntervalMinutes } else { $null }
+        WeeklyDays    = if ($weekly) { @($ReportDays) } else { @() }
+        WeeklyAt      = if ($weekly) { '{0:D2}:01' -f $ReportHour } else { $null }
+    }
+}
+
 function ConvertFrom-RepetitionInterval {
     <# Pure: ISO 8601 duration of a task trigger (PT15M, PT1H30M) in minutes, or $null. #>
     param([AllowEmptyString()][string]$Interval)
@@ -868,25 +891,49 @@ function Set-WebhookSecret {
     Write-SetupLog "Webhook stored in vault '$VaultName' of $($Credential.UserName)." -Level Success
 }
 
+function New-ReportTaskTrigger {
+    param([Parameter(Mandatory)]$Plan)
+    $triggers = @()
+    if ($Plan.RepeatMinutes) {
+        $triggers += New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes $Plan.RepeatMinutes)
+    }
+    if ($Plan.WeeklyAt) {
+        $triggers += New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Plan.WeeklyDays -At ([datetime]::ParseExact($Plan.WeeklyAt, 'HH:mm', $null))
+    }
+    return $triggers
+}
+
+function Format-ReportTaskPlan {
+    param([Parameter(Mandatory)]$Plan)
+    $parts = @()
+    if ($Plan.RepeatMinutes) { $parts += "every $($Plan.RepeatMinutes) min" }
+    if ($Plan.WeeklyAt) { $parts += "$(($Plan.WeeklyDays | ForEach-Object { $_.Substring(0, 3) }) -join ', ') at $($Plan.WeeklyAt)" }
+    $parts -join ' + '
+}
+
 function Register-ReportTask {
     param(
         [Parameter(Mandatory)][pscredential]$Credential,
         [Parameter(Mandatory)][string]$InstallPath,
         [Parameter(Mandatory)][string]$TaskName,
         [ValidateRange(5, 1440)][int]$IntervalMinutes = 15,
-        [ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell'
+        [ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell',
+        [bool]$AlertEnabled = $true,
+        [bool]$ReportEnabled = $false,
+        [string[]]$ReportDays = @(),
+        [int]$ReportHour = 8
     )
+    $plan = Get-ReportTaskPlan -AlertEnabled $AlertEnabled -ReportEnabled $ReportEnabled -IntervalMinutes $IntervalMinutes -ReportDays $ReportDays -ReportHour $ReportHour
     $scriptPath = Join-Path $InstallPath $script:ReportScript
     $configPath = Join-Path $InstallPath 'config.json'
     $action   = New-ScheduledTaskAction -Execute (Get-EngineExe -Engine $Engine) `
         -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`" -ConfigPath `"$configPath`""
-    $trigger  = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew -StartWhenAvailable `
         -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger (New-ReportTaskTrigger -Plan $plan) -Settings $settings `
         -User $Credential.UserName -Password $Credential.GetNetworkCredential().Password -RunLevel Limited `
         -Description "M365 license monitor. Config: $(Join-Path $InstallPath 'config.json')" -Force | Out-Null
-    Write-SetupLog "Task '$TaskName' registered (every $IntervalMinutes min, $Engine)." -Level Success
+    Write-SetupLog "Task '$TaskName' registered ($(Format-ReportTaskPlan -Plan $plan), $Engine)." -Level Success
 }
 
 function Invoke-ReportTest {
@@ -923,33 +970,42 @@ function Invoke-ReportTest {
 }
 
 function Get-ReportTaskInterval {
-    <# Current check interval of the installed task in minutes, or $null. #>
+    <# Check interval of the installed task in minutes, or $null (no repeating trigger). #>
     param([Parameter(Mandatory)][string]$TaskName)
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if (-not $task) { return $null }
-    ConvertFrom-RepetitionInterval -Interval ([string]@($task.Triggers)[0].Repetition.Interval)
+    foreach ($t in @($task.Triggers)) {
+        $m = ConvertFrom-RepetitionInterval -Interval ([string]$t.Repetition.Interval)
+        if ($m) { return $m }
+    }
+    return $null
 }
 
-function Set-ReportTaskInterval {
+function Set-ReportTaskSchedule {
     <#
-        Changes the repetition of the existing task without touching account or action.
+        Reconfigure: replaces the triggers of the existing task (account and action unchanged).
         Windows may require the account password to save a task with stored credentials;
-        then the interval stays unchanged and the caller gets a warning.
+        then the schedule stays unchanged and the caller gets a warning.
     #>
-    param([Parameter(Mandatory)][string]$TaskName, [Parameter(Mandatory)][ValidateRange(5, 1440)][int]$IntervalMinutes)
-    $current = Get-ReportTaskInterval -TaskName $TaskName
-    if ($null -eq $current) { Write-SetupLog "Task '$TaskName' not found, interval not changed." -Level Warn; return }
-    if ($current -eq $IntervalMinutes) { Write-SetupLog "Check interval unchanged ($IntervalMinutes min)." -Level Detail; return }
+    param(
+        [Parameter(Mandatory)][string]$TaskName,
+        [ValidateRange(5, 1440)][int]$IntervalMinutes = 15,
+        [bool]$AlertEnabled = $true,
+        [bool]$ReportEnabled = $false,
+        [string[]]$ReportDays = @(),
+        [int]$ReportHour = 8
+    )
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $task) { Write-SetupLog "Task '$TaskName' not found, schedule not changed." -Level Warn; return }
+    $plan = Get-ReportTaskPlan -AlertEnabled $AlertEnabled -ReportEnabled $ReportEnabled -IntervalMinutes $IntervalMinutes -ReportDays $ReportDays -ReportHour $ReportHour
     try {
-        $task = Get-ScheduledTask -TaskName $TaskName
-        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
-        $task.Triggers = @($trigger)
+        $task.Triggers = @(New-ReportTaskTrigger -Plan $plan)
         $null = Set-ScheduledTask -InputObject $task -ErrorAction Stop
-        if ((Get-ReportTaskInterval -TaskName $TaskName) -ne $IntervalMinutes) { throw 'Windows did not apply the new interval.' }
-        Write-SetupLog "Check interval changed: $current -> $IntervalMinutes min." -Level Success
+        if ((Get-ReportTaskInterval -TaskName $TaskName) -ne $plan.RepeatMinutes) { throw 'Windows did not apply the new schedule.' }
+        Write-SetupLog "Task schedule: $(Format-ReportTaskPlan -Plan $plan)." -Level Success
     }
     catch {
-        Write-SetupLog "Check interval not changed ($($_.Exception.Message)). Run Install again to change it." -Level Warn
+        Write-SetupLog "Task schedule not changed ($($_.Exception.Message)). Run Install again to change it." -Level Warn
     }
 }
 
