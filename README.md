@@ -15,6 +15,7 @@ Every tool follows the same rules:
 | Tool | Description |
 |---|---|
 | [M365-License-Report-ScheduledTask](M365-License-Report-ScheduledTask/) | Runs locally as a scheduled task on a Windows host. License monitoring with Teams alerts on shortages and a scheduled report. Interactive installer creates certificate, app registration, admin consent and scheduled task. |
+| [M365-License-Report-AzureAutomation](M365-License-Report-AzureAutomation/) | Same license monitoring as an Azure Automation runbook with a managed identity: no certificate, no secret, no server. GUI installer reads licenses and Azure policies live, checks the deployment with a pre-flight validation and works in locked-down subscriptions. |
 
 ## Run the tests
 
