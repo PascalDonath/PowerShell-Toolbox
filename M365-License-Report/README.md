@@ -73,8 +73,8 @@ All long-running steps run in a background runspace, so the window stays respons
 | Choose install, change or uninstall. Missing modules are detected and installed with one click. | One browser sign-in. The wizard reads the tenant's licenses and notes an app registration left over from an earlier attempt. |
 | ![Setup wizard: license selection](docs/wizard-licenses.png) | ![Setup wizard: alerts and report schedule](docs/wizard-schedule.png) |
 | Tick licenses, rename them, set thresholds and drag rows into report order. Free licenses are suggested as report only. | Shortage alerts, report days and hour, and how often the task checks. |
-| ![Setup wizard: app name, service account and webhook](docs/wizard-account.png) | |
-| App registration name for your naming convention, an existing or new service account, and the webhook URL (hidden, stored encrypted). | |
+| ![Setup wizard: app name, service account and webhook](docs/wizard-account.png) | ![Setup wizard: summary before anything is changed](docs/wizard-summary.png) |
+| App registration name for your naming convention, an existing or new service account, and the webhook URL (hidden, stored encrypted). | Everything at a glance before anything is changed. Leftovers from earlier attempts can be replaced in the same run. |
 
 **Accessibility:** a **High contrast** switch in the sidebar changes all colors instantly; it is on automatically when Windows high contrast is active and then uses your Windows contrast colors. Text and controls meet WCAG 2.2 contrast, every control is reachable by keyboard with a visible focus outline, rows can be reordered with **Alt+Up / Alt+Down**, status changes are announced to screen readers, and animations are skipped when Windows animations are turned off.
 
