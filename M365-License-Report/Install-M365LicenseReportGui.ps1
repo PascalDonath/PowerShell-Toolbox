@@ -858,6 +858,14 @@ $BrushXaml
               <PasswordBox x:Name="PwdWebhook" AutomationProperties.Name="Teams webhook URL" HorizontalAlignment="Stretch"/>
             </StackPanel>
           </Border>
+          <Border x:Name="CardCert" Style="{StaticResource Card}" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock Text="Certificate" Style="{StaticResource Label}"/>
+              <TextBlock Style="{StaticResource Hint}" Text="A valid certificate from an earlier installation exists on this computer. Reusing it keeps the app registration unchanged. A new one replaces it in the app registration."/>
+              <RadioButton x:Name="RbCertReuse" GroupName="Cert" IsChecked="True"/>
+              <RadioButton x:Name="RbCertNew" GroupName="Cert" Content="Create a new certificate (lifetime under Advanced)"/>
+            </StackPanel>
+          </Border>
           <Expander Header="Advanced" Margin="0,0,0,12">
             <Border Style="{StaticResource Card}" Margin="0,8,0,0">
               <StackPanel>
@@ -951,6 +959,7 @@ $state = @{
     Installed   = $false
     Status      = $null
     EngineError = $null
+    ReusableCert = $null
     ExistingApp = @()
     CheckedAppName = $null
 }
@@ -1032,6 +1041,20 @@ $timer.Start()
 #region Page logic
 
 function Get-Engine { $ui.CmbEngine.SelectedItem.Tag }
+
+function Get-CertToReuse { if ($state.ReusableCert -and $ui.RbCertReuse.IsChecked) { $state.ReusableCert } }
+
+function Update-CertChoice {
+    # Local check only: valid certificate with private key from an earlier installation
+    $prefer = if ($state.Current) { $state.Current.CertificateThumbprint } else { '' }
+    $script:state.ReusableCert = Find-ReusableAuthCertificate -Subject $CertSubject -PreferThumbprint $prefer
+    if ($state.ReusableCert) {
+        $ui.RbCertReuse.Content = "Reuse the existing certificate (valid until $($state.ReusableCert.NotAfter.ToString('yyyy-MM-dd')))"
+        $ui.RbCertReuse.ToolTip = "Thumbprint $($state.ReusableCert.Thumbprint)"
+        $ui.CardCert.Visibility = 'Visible'
+    }
+    else { $ui.CardCert.Visibility = 'Collapsed' }
+}
 
 function Get-SelectedRow { @($rows | Where-Object { $_.Monitor }) }
 
@@ -1284,13 +1307,21 @@ function Update-Summary {
         if ($appPlan.Reuse) {
             # Same client ID, new certificate; app ID in the tooltip
             $chip = New-UiChip -Text 'reuses existing app' -Kind Muted
-            $chip.ToolTip = "App registration $($appPlan.Reuse.appId) keeps its client ID and gets the new certificate."
+            $chip.ToolTip = "App registration $($appPlan.Reuse.appId) keeps its client ID; only the certificate is set."
             $appChips += $chip
         }
         $m365 += , @('App registration', (New-UiValue -Text $ui.TxtAppName.Text.Trim() -Chips $appChips))
-        $m365 += , @('Certificate', (New-UiValue -Text $CertSubject -Chips @(
-            (New-UiChip -Text "$($ui.CmbCertYears.SelectedItem) years" -Kind Muted),
-            (New-UiChip -Text 'non-exportable key' -Kind Muted))))
+        $reuse = Get-CertToReuse
+        if ($reuse) {
+            $m365 += , @('Certificate', (New-UiValue -Text $CertSubject -Chips @(
+                (New-UiChip -Text 'reused' -Kind Accent),
+                (New-UiChip -Text "valid until $($reuse.NotAfter.ToString('yyyy-MM-dd'))" -Kind Muted))))
+        }
+        else {
+            $m365 += , @('Certificate', (New-UiValue -Text $CertSubject -Chips @(
+                (New-UiChip -Text "$($ui.CmbCertYears.SelectedItem) years" -Kind Muted),
+                (New-UiChip -Text 'non-exportable key' -Kind Muted))))
+        }
     }
     $panel.Children.Add((New-SummaryCard -Title 'Microsoft 365' -Rows $m365)) | Out-Null
 
@@ -1505,6 +1536,7 @@ function Move-Next {
         $state.Flow = switch ($state.Mode) { 'Install' { @(0, 1, 2, 3, 4, 5, 6) } 'Reconfigure' { @(0, 1, 2, 3, 5, 6) } 'Uninstall' { @(0, 5, 6) } }
         $cfgPath = Join-Path $ui.TxtInstallPath.Text 'config.json'
         $state.Current = if (Test-Path $cfgPath) { Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+        Update-CertChoice
         if ($state.Mode -eq 'Reconfigure' -and -not $state.Current) { $ui.TxtError.Text = "No installation found at $cfgPath."; return }
         if ($state.Mode -eq 'Install' -and $state.Current) {
             $answer = [Windows.MessageBox]::Show('An installation already exists. Continue and overwrite it?', 'M365 License Report', 'YesNo', 'Warning')
@@ -1596,6 +1628,7 @@ function Start-MainAction {
                 AppDisplayName  = $ui.TxtAppName.Text.Trim()
                 CertSubject     = $CertSubject
                 CertYears       = [int]$ui.CmbCertYears.SelectedItem
+                ReuseThumbprint = $(if (Get-CertToReuse) { (Get-CertToReuse).Thumbprint } else { '' })
                 InstallPath     = $installPath
                 DataPath        = $dataPath
                 SourcePath      = $PSScriptRoot
@@ -1624,7 +1657,7 @@ function Start-MainAction {
                 if ($S.CreateAccount) { $null = New-LocalServiceAccount -Name $cred.UserName -Password $cred.Password }
                 Grant-BatchLogonRight -Account $cred.UserName
                 Write-SetupLog 'Certificate' -Level Step
-                $cert = New-AuthCertificate -Subject $S.CertSubject -Years $S.CertYears -Account $cred.UserName
+                $cert = Get-AuthCertificate -Subject $S.CertSubject -Years $S.CertYears -Account $cred.UserName -ReuseThumbprint $S.ReuseThumbprint
 
                 Write-SetupLog 'App registration' -Level Step
                 $app = New-LicenseReportApp -DisplayName $S.AppDisplayName -Certificate $cert -CertificateName "$($S.CertSubject) $($cert.NotAfter.ToString('yyyy-MM-dd'))" -ExistingApp $appPlan.Reuse

@@ -95,7 +95,7 @@ The installer
 3. signs you in to Graph (delegated: `Application.ReadWrite.All`, `AppRoleAssignment.ReadWrite.All`, `Organization.Read.All`) and lists the tenant's SKUs with product names
 4. asks which licenses to monitor, display name and alert threshold per license (suggestion: 5 % of purchased units), the priority order and the report schedule (`Mo,Do`, `Monday,Thursday` or `1,4`)
 5. shows a summary and asks for confirmation before changing anything
-6. creates a self-signed certificate in `LocalMachine\My` with a **non-exportable** key and grants the service account read access to the key
+6. reuses a valid certificate from an earlier installation (default, at least 30 days left) or creates a self-signed one in `LocalMachine\My` with a **non-exportable** key (`-NewCertificate` forces a new one), and grants the service account read access to the key
 7. creates the app registration with the certificate, the service principal and grants admin consent for `Organization.Read.All`; you are set as owner. If an app registration with that name from an earlier installation exists, it is reused: same client ID, the new certificate replaces the old one, consent is checked. An app with that name not created by the installer is never changed; you choose another name
 8. copies the scripts to `C:\Scripts\M365LicenseReport`, writes `config.json`, restricts NTFS permissions (admins/SYSTEM full, service account read; data folder modify)
 9. stores the webhook URL in the **service account's** SecretStore via a short-lived scheduled task (same logon type as the real task, so this also validates the account)

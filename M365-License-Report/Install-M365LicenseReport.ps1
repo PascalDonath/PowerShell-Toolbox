@@ -51,6 +51,7 @@ param(
     [ValidateRange(1, 5)]
     [int]$CertValidYears    = 2,
     [switch]$UseDeviceCode,                             # device code sign-in instead of browser
+    [switch]$NewCertificate,                            # create a new certificate even if a valid one exists
 
     # --- Scheduled task ---
     [string]$TaskName       = 'M365 License Report',
@@ -78,6 +79,23 @@ $ReconfigureScopes  = @('Organization.Read.All')
 $UninstallScopes    = @('Application.ReadWrite.All')
 
 $ErrorActionPreference = 'Stop'
+
+# Started by double-click / "Run with PowerShell" / elevation: the window would close on exit, so pause there
+$OwnWindow = [Environment]::CommandLine -like "*$([IO.Path]::GetFileName($PSCommandPath))*"
+
+# Restart elevated in a new window instead of failing
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+    foreach ($kv in $PSBoundParameters.GetEnumerator()) {
+        if ($kv.Value -is [System.Management.Automation.SwitchParameter]) { if ($kv.Value.IsPresent) { $argList += "-$($kv.Key)" } }
+        else { $argList += "-$($kv.Key)"; $argList += "`"$($kv.Value)`"" }
+    }
+    Write-Host 'Restarting elevated (administrator rights are required)...'
+    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argList -Verb RunAs
+    return
+}
+
 # Files extracted from a downloaded ZIP carry the "from the internet" mark; unblock the siblings once
 Get-ChildItem -Path $PSScriptRoot -File -Include *.ps1, *.psm1 -Recurse -ErrorAction SilentlyContinue |
     Unblock-File -ErrorAction SilentlyContinue
@@ -315,6 +333,7 @@ function Invoke-Install {
     if ((Test-Path $configPath) -and -not (Read-YesNo -Prompt "Existing installation found ($configPath). Overwrite?" -Default $false)) {
         throw 'Aborted. Use -Reconfigure to change licenses or schedule only.'
     }
+    $current = if (Test-Path $configPath) { Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 
     $account = Select-ServiceAccount
     $cred = $account.Credential
@@ -332,6 +351,9 @@ function Invoke-Install {
     if ($appPlan.Reuse) { Write-SetupLog "Existing app registration $($appPlan.Reuse.appId) is reused and gets the new certificate." }
     if ($appPlan.Others.Count) { Write-SetupLog "$($appPlan.Others.Count) more app(s) with this name exist from earlier runs. They are not changed." -Level Detail }
 
+    $reuseCert = if (-not $NewCertificate) { Find-ReusableAuthCertificate -Subject $CertSubject -PreferThumbprint $(if ($current) { $current.CertificateThumbprint }) }
+    if ($reuseCert -and -not (Read-YesNo -Prompt "Reuse certificate $($reuseCert.Thumbprint) (valid until $($reuseCert.NotAfter.ToString('yyyy-MM-dd')))? No = create a new one")) { $reuseCert = $null }
+
     $skus = @(Get-TenantSku)
     if ($skus.Count -eq 0) { throw 'No subscribed SKUs found in the tenant.' }
     $selection = Select-License -Skus $skus -NameMap (Get-SkuNameMap)
@@ -345,7 +367,7 @@ function Invoke-Install {
     Write-SetupLog 'Summary' -Level Step
     Write-SetupLog "Tenant        : $($ctx.TenantId)"
     Write-SetupLog "App           : $AppDisplayName (Graph Organization.Read.All, application)$(if ($appPlan.Reuse) { " - reuses $($appPlan.Reuse.appId)" })"
-    Write-SetupLog "Certificate   : $CertSubject, LocalMachine, $CertValidYears years, non-exportable"
+    Write-SetupLog "Certificate   : $(if ($reuseCert) { "reuse $($reuseCert.Thumbprint), valid until $($reuseCert.NotAfter.ToString('yyyy-MM-dd'))" } else { "new $CertSubject, LocalMachine, $CertValidYears years, non-exportable" })"
     Write-SetupLog "Account       : $($cred.UserName)$(if ($account.Create) { ' (new local account)' } else { ' (existing)' }), gets 'Log on as a batch job'"
     Write-SetupLog "Install path  : $InstallPath"
     Write-SetupLog "Data path     : $DataPath"
@@ -361,7 +383,7 @@ function Invoke-Install {
     Grant-BatchLogonRight -Account $cred.UserName
 
     Write-SetupLog 'Certificate' -Level Step
-    $cert = New-AuthCertificate -Subject $CertSubject -Years $CertValidYears -Account $cred.UserName
+    $cert = Get-AuthCertificate -Subject $CertSubject -Years $CertValidYears -Account $cred.UserName -ReuseThumbprint $(if ($reuseCert) { $reuseCert.Thumbprint })
 
     Write-SetupLog 'App registration' -Level Step
     $app = New-LicenseReportApp -DisplayName $AppDisplayName -Certificate $cert -CertificateName "$CertSubject $($cert.NotAfter.ToString('yyyy-MM-dd'))" -ExistingApp $appPlan.Reuse
@@ -457,6 +479,7 @@ finally {
     if ((Get-Command Get-MgContext -ErrorAction SilentlyContinue) -and (Get-MgContext)) {
         Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
     }
+    if ($OwnWindow) { $null = Read-Host "`nPress Enter to close this window" }
 }
 exit $exitCode
 

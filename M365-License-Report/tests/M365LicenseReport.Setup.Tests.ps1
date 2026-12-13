@@ -180,6 +180,28 @@ Describe 'Remove-PrivilegeSid' {
     }
 }
 
+Describe 'Select-ReusableCertificate' {
+    BeforeAll {
+        $now = [datetime]'2026-12-13'
+        $mk = { param($t, $days, $key = $true, $subj = 'CN=M365LicenseReport') [PSCustomObject]@{ Thumbprint = $t; Subject = $subj; HasPrivateKey = $key; NotAfter = $now.AddDays($days) } }
+    }
+
+    It 'prefers the certificate of the current installation' {
+        $r = Select-ReusableCertificate -Certificates @((& $mk 'NEWER' 700), (& $mk 'CURRENT' 400)) -Subject 'CN=M365LicenseReport' -PreferThumbprint 'CURRENT' -Now $now
+        $r.Thumbprint | Should -Be 'CURRENT'
+    }
+
+    It 'otherwise takes the one valid the longest' {
+        $r = Select-ReusableCertificate -Certificates @((& $mk 'A' 100), (& $mk 'B' 700)) -Subject 'CN=M365LicenseReport' -Now $now
+        $r.Thumbprint | Should -Be 'B'
+    }
+
+    It 'skips certificates that expire soon, lack a key or have another subject' {
+        $certs = @((& $mk 'SOON' 10), (& $mk 'NOKEY' 500 $false), (& $mk 'OTHER' 500 $true 'CN=Other'))
+        Select-ReusableCertificate -Certificates $certs -Subject 'CN=M365LicenseReport' -Now $now | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Resolve-LicenseReportApp' {
     BeforeAll {
         $own     = [PSCustomObject]@{ appId = 'own-1'; description = 'Reads subscribed SKUs for license monitoring (x)' }

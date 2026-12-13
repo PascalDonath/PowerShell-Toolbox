@@ -172,6 +172,24 @@ function Resolve-LicenseReportApp {
     }
 }
 
+function Select-ReusableCertificate {
+    <#
+        Pure: picks a certificate that can be reused: same subject, private key present and still valid
+        for at least MinDaysLeft. Prefers the thumbprint of the current installation, then the newest.
+    #>
+    param(
+        [AllowEmptyCollection()][object[]]$Certificates = @(),
+        [Parameter(Mandatory)][string]$Subject,
+        [string]$PreferThumbprint,
+        [datetime]$Now = (Get-Date),
+        [int]$MinDaysLeft = 30
+    )
+    $Certificates |
+        Where-Object { $_ -and $_.Subject -eq $Subject -and $_.HasPrivateKey -and $_.NotAfter -gt $Now.AddDays($MinDaysLeft) } |
+        Sort-Object -Property @{ Expression = { $_.Thumbprint -eq $PreferThumbprint }; Descending = $true }, @{ Expression = 'NotAfter'; Descending = $true } |
+        Select-Object -First 1
+}
+
 function Test-StoreAppAlias {
     <# True for Microsoft Store app execution aliases (...\WindowsApps\...). #>
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Path)
@@ -548,21 +566,47 @@ function Set-FolderAcl {
     if ($LASTEXITCODE -ne 0) { throw "icacls failed on ${Path}: $out" }
 }
 
+function Grant-CertificateKeyAccess {
+    <# Grants the service account read access to the CNG private key of the certificate. #>
+    param([Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate, [Parameter(Mandatory)][string]$Account)
+    $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+    if (-not ($rsa -is [System.Security.Cryptography.RSACng])) { throw 'The private key is not a CNG key. Create a new certificate.' }
+    $keyFile = Join-Path $env:ProgramData "Microsoft\Crypto\Keys\$($rsa.Key.UniqueName)"
+    if (-not (Test-Path $keyFile)) { throw "Private key file not found: $keyFile" }
+    $out = & icacls.exe $keyFile /grant "${Account}:R" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Could not grant key access: $out" }
+    Write-SetupLog "$Account can read the private key." -Level Detail
+}
+
+function Find-ReusableAuthCertificate {
+    <# Reusable certificate in LocalMachine\My (see Select-ReusableCertificate), or $null. #>
+    param([Parameter(Mandatory)][string]$Subject, [string]$PreferThumbprint)
+    Select-ReusableCertificate -Certificates @(Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue) `
+        -Subject $Subject -PreferThumbprint $PreferThumbprint
+}
+
 function New-AuthCertificate {
     param([Parameter(Mandatory)][string]$Subject, [int]$Years = 2, [Parameter(Mandatory)][string]$Account)
     $cert = New-SelfSignedCertificate -Subject $Subject -CertStoreLocation 'Cert:\LocalMachine\My' `
         -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyUsage DigitalSignature `
         -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' `
         -NotAfter (Get-Date).AddYears($Years)
-
-    # Grant the service account read access to the CNG private key
-    $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
-    $keyFile = Join-Path $env:ProgramData "Microsoft\Crypto\Keys\$($rsa.Key.UniqueName)"
-    if (-not (Test-Path $keyFile)) { throw "Private key file not found: $keyFile" }
-    $out = & icacls.exe $keyFile /grant "${Account}:R" 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Could not grant key access: $out" }
+    Grant-CertificateKeyAccess -Certificate $cert -Account $Account
     Write-SetupLog "Certificate $($cert.Thumbprint) created, valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))." -Level Success
     return $cert
+}
+
+function Get-AuthCertificate {
+    <# Reuses the certificate with the given thumbprint, or creates a new one. Grants key access either way. #>
+    param([Parameter(Mandatory)][string]$Subject, [int]$Years = 2, [Parameter(Mandatory)][string]$Account, [string]$ReuseThumbprint)
+    if ($ReuseThumbprint) {
+        $cert = Get-Item -Path "Cert:\LocalMachine\My\$ReuseThumbprint" -ErrorAction SilentlyContinue
+        if (-not $cert -or -not $cert.HasPrivateKey) { throw "Certificate $ReuseThumbprint to reuse was not found (with private key) in LocalMachine\My." }
+        Grant-CertificateKeyAccess -Certificate $cert -Account $Account
+        Write-SetupLog "Certificate $($cert.Thumbprint) reused, valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))." -Level Success
+        return $cert
+    }
+    New-AuthCertificate -Subject $Subject -Years $Years -Account $Account
 }
 
 function Find-LicenseReportApp {
@@ -650,7 +694,7 @@ function New-LicenseReportApp {
         # keyCredentials is replaced as a whole: the old certificate stops working
         $body.Remove('signInAudience')
         Invoke-Graph -Method PATCH -Uri "v1.0/applications/$($ExistingApp.id)" -Body $body | Out-Null
-        Write-SetupLog "Existing app registration reused: appId $($ExistingApp.appId) (new certificate, old one revoked)." -Level Success
+        Write-SetupLog "Existing app registration reused: appId $($ExistingApp.appId) (certificate set, any other one removed)." -Level Success
         $app = $ExistingApp
     }
     else {
