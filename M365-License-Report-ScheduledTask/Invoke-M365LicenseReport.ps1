@@ -41,6 +41,7 @@ param(
 $GraphSkuUri      = 'v1.0/subscribedSkus'
 $LogMaxBytes      = 5MB
 $CertWarnDays     = 30
+$CertWarnRepeatDays = 7       # certificate warning card at most once per week
 $PostRetries      = 3
 $PostRetryDelaySec = 10
 
@@ -195,12 +196,15 @@ function Get-SortedLicenseStatus {
 
 function Read-State {
     param([Parameter(Mandatory)][string]$Path)
-    $state = [PSCustomObject]@{ AlertedSkus = @(); LastReportDate = $null }
+    $state = [PSCustomObject]@{ AlertedSkus = @(); LastReportDate = $null; LastError = $null; LastErrorDate = $null; LastCertWarnDate = $null }
     if (Test-Path $Path) {
         try {
             $raw = Get-Content -Path $Path -Raw -Encoding UTF8 | ConvertFrom-Json
-            $state.AlertedSkus    = @($raw.AlertedSkus | Where-Object { $_ })
-            $state.LastReportDate = $raw.LastReportDate
+            $state.AlertedSkus      = @($raw.AlertedSkus | Where-Object { $_ })
+            $state.LastReportDate   = $raw.LastReportDate
+            $state.LastError        = $raw.LastError
+            $state.LastErrorDate    = $raw.LastErrorDate
+            $state.LastCertWarnDate = $raw.LastCertWarnDate
         }
         catch {
             Write-Log -Level WARN -Message "State file unreadable, starting fresh: $_"
@@ -214,8 +218,11 @@ function Write-State {
     $dir = Split-Path -Path $Path -Parent
     if ($dir -and -not (Test-Path $dir)) { New-Item -Path $dir -ItemType Directory -Force | Out-Null }
     $json = @{
-        AlertedSkus    = [string[]]@($State.AlertedSkus | Where-Object { $_ })
-        LastReportDate = $State.LastReportDate
+        AlertedSkus      = [string[]]@($State.AlertedSkus | Where-Object { $_ })
+        LastReportDate   = $State.LastReportDate
+        LastError        = $State.LastError
+        LastErrorDate    = $State.LastErrorDate
+        LastCertWarnDate = $State.LastCertWarnDate
     } | ConvertTo-Json
     Set-Content -Path $Path -Value $json -Encoding UTF8
 }
@@ -280,6 +287,55 @@ function New-LicenseCard {
     } | ConvertTo-Json -Depth 20
 }
 
+function Get-ErrorHint {
+    <# Pure: what to do about a failed run, based on the error text. #>
+    param([AllowEmptyString()][string]$Message)
+    switch -Regex ($Message) {
+        'expired on|AADSTS700027|AADSTS7000274'  { return 'The certificate is expired or no longer set on the app registration. Renew it: wizard > Renew certificate, or Install-M365LicenseReport.ps1 -RenewCertificate.' }
+        'not found in Cert:|no private key'       { return 'The certificate is missing on this host or the service account cannot read its key. Renew the certificate or run the installer again.' }
+        'AADSTS700016|AADSTS7000215|invalid_client' { return 'The app registration was deleted or changed. Run the installer again.' }
+        'Authorization_RequestDenied|Forbidden|403' { return 'Admin consent for Organization.Read.All is missing. Grant it on the app registration or run the installer again.' }
+        'TooManyRequests|429|throttl'             { return 'Microsoft Graph is throttling. Usually resolves itself with the next run.' }
+        'remote name could not be resolved|No such host|proxy|SSL|TLS|timed out|timeout' { return 'Network problem. Check internet access, proxy and firewall for graph.microsoft.com and login.microsoftonline.com.' }
+        default                                   { return 'Check report.log in the data folder for details.' }
+    }
+}
+
+function Get-ErrorKey {
+    <# Pure: stable key for an error so the same problem is reported once per day, not every run. #>
+    param([AllowEmptyString()][string]$Message)
+    $text = ([string]$Message) -replace '[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}', '<id>' -replace '\d{4}-\d{2}-\d{2}[ T][\d:.]+Z?', '<time>' -replace '\s+', ' '
+    $text.Trim().Substring(0, [Math]::Min(160, $text.Trim().Length))
+}
+
+function New-StatusCard {
+    <# Pure: small card for problems and recovery (style: attention, warning, good). #>
+    param(
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][string[]]$Lines,
+        [ValidateSet('attention', 'warning', 'good')][string]$Style = 'attention'
+    )
+    $body = New-Object System.Collections.Generic.List[object]
+    $body.Add(@{ type = 'TextBlock'; text = $Title; weight = 'Bolder'; size = 'Medium'; color = $Style; wrap = $true })
+    foreach ($l in $Lines) { $body.Add(@{ type = 'TextBlock'; text = $l; wrap = $true; spacing = 'Small' }) }
+    $body.Add(@{ type = 'TextBlock'; text = ('{0} - {1:yyyy-MM-dd HH:mm}' -f $env:COMPUTERNAME, (Get-Date)); size = 'Small'; isSubtle = $true; spacing = 'Medium' })
+    return @{
+        type        = 'message'
+        attachments = @(
+            @{
+                contentType = 'application/vnd.microsoft.card.adaptive'
+                content     = @{
+                    '$schema' = 'http://adaptivecards.io/schemas/adaptive-card.json'
+                    type      = 'AdaptiveCard'
+                    version   = '1.4'
+                    msteams   = @{ width = 'Full' }
+                    body      = $body
+                }
+            }
+        )
+    } | ConvertTo-Json -Depth 20
+}
+
 function Send-TeamsCard {
     param(
         [Parameter(Mandatory)][string]$Json,
@@ -311,6 +367,9 @@ function Send-TeamsCard {
 
 $exitCode = 0
 $connected = $false
+$webhookUrl = $null
+$state = $null
+$config = $null
 try {
     $config = Get-Config -Path $ConfigPath
     Initialize-Log -Path $config.LogFile
@@ -321,7 +380,11 @@ try {
     $alertOn     = ($null -eq $config.Alert.Enabled) -or [bool]$config.Alert.Enabled
     $certStore   = if ($config.CertificateStore) { $config.CertificateStore } else { 'CurrentUser' }
 
+    # Webhook first: without it nothing can be reported, not even errors
     $webhookUrl = if ($DryRun) { $null } else { Get-WebhookUrl -WebhookConfig $config.Webhook }
+    $state      = Read-State -Path $config.StateFile
+    $now        = Get-Date
+    $today      = $now.ToString('yyyy-MM-dd')
 
     # Graph auth (app-only)
     Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
@@ -329,12 +392,34 @@ try {
     Connect-MgGraph -ClientId $config.ClientId -TenantId $config.TenantId -Certificate $cert -NoWelcome
     $connected = $true
 
+    # Certificate expiry: Teams card at most once per week
+    $daysLeft = [int][Math]::Floor(($cert.NotAfter - $now).TotalDays)
+    $lastWarn = if ($state.LastCertWarnDate) { [datetime]::ParseExact($state.LastCertWarnDate, 'yyyy-MM-dd', $null) } else { [datetime]::MinValue }
+    if ($daysLeft -le $CertWarnDays -and ($now.Date - $lastWarn).TotalDays -ge $CertWarnRepeatDays) {
+        try {
+            Send-TeamsCard -Uri $webhookUrl -DryRun:$DryRun -Json (New-StatusCard -Style warning -Title "M365 License Report: certificate expires in $daysLeft days" -Lines @(
+                "Valid until $($cert.NotAfter.ToString('yyyy-MM-dd')). After that the license check stops.",
+                'Renew it: wizard > Renew certificate, or Install-M365LicenseReport.ps1 -RenewCertificate.'))
+            $state.LastCertWarnDate = $today
+        }
+        catch { Write-Log -Level WARN -Message "Certificate warning not delivered: $($_.Exception.Message)" }
+    }
+
     $skus   = Get-SubscribedSku
     $status = @(Get-LicenseStatus -Skus $skus -Config $config)
     $status = @(Get-SortedLicenseStatus -Items $status -SortOrder $config.SortOrder)
     Write-Log -Message "SKUs in tenant: $($skus.Count), in report: $($status.Count)"
 
-    $state    = Read-State -Path $config.StateFile
+    # Working again after a reported error
+    if ($state.LastError) {
+        try {
+            Send-TeamsCard -Uri $webhookUrl -DryRun:$DryRun -Json (New-StatusCard -Style good -Title 'M365 License Report: working again' -Lines @(
+                "The license check runs again. Last error ($($state.LastErrorDate)): $($state.LastError)"))
+            $state.LastError = $null; $state.LastErrorDate = $null
+        }
+        catch { Write-Log -Level WARN -Message "Recovery card not delivered: $($_.Exception.Message)" }
+    }
+
     $breached = @($status | Where-Object { $_.IsBreached })
     $newBreaches = @($breached | Where-Object { $state.AlertedSkus -notcontains $_.Key })
 
@@ -361,8 +446,6 @@ try {
     }
 
     # Scheduled report: once per configured day at/after configured hour
-    $now   = Get-Date
-    $today = $now.ToString('yyyy-MM-dd')
     $reportDue = $config.Report.Enabled -and
                  (@($config.Report.Days) -contains $now.DayOfWeek.ToString()) -and
                  ($now.Hour -ge [int]$config.Report.Hour) -and
@@ -380,14 +463,31 @@ try {
         }
     }
 
-    if (-not $DryRun) { Write-State -Path $config.StateFile -State $state }
     Write-Log -Message 'Run finished.'
 }
 catch {
     $exitCode = 1
-    Write-Log -Level ERROR -Message $_.Exception.Message
+    $message = $_.Exception.Message
+    Write-Log -Level ERROR -Message $message
+
+    # Error card: Graph or certificate problems can still be reported via the webhook, once per error and day
+    if ($webhookUrl -and $state) {
+        $key = Get-ErrorKey -Message $message
+        if ($state.LastError -ne $key -or $state.LastErrorDate -ne (Get-Date).ToString('yyyy-MM-dd')) {
+            try {
+                Send-TeamsCard -Uri $webhookUrl -Json (New-StatusCard -Style attention -Title 'M365 License Report: license check failed' -Lines @(
+                    "Error: $message", "What to do: $(Get-ErrorHint -Message $message)",
+                    'No license alerts are sent until this is fixed. You get a message when it works again.'))
+                $state.LastError = $key; $state.LastErrorDate = (Get-Date).ToString('yyyy-MM-dd')
+            }
+            catch { Write-Log -Level ERROR -Message "Error card not delivered: $($_.Exception.Message)" }
+        }
+    }
 }
 finally {
+    if ($state -and $config -and -not $DryRun) {
+        try { Write-State -Path $config.StateFile -State $state } catch { Write-Log -Level ERROR -Message "State not saved: $($_.Exception.Message)" }
+    }
     if ($connected) { Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null }
 }
 

@@ -99,6 +99,15 @@ Describe 'State handling' {
         $s.LastReportDate | Should -Be '2026-12-14'
     }
 
+    It 'round-trips error and certificate warning state' {
+        $path = Join-Path $TestDrive 'state2.json'
+        Write-State -Path $path -State ([PSCustomObject]@{ AlertedSkus = @(); LastReportDate = $null; LastError = 'boom'; LastErrorDate = '2026-12-14'; LastCertWarnDate = '2026-12-10' })
+        $s = Read-State -Path $path
+        $s.LastError | Should -Be 'boom'
+        $s.LastErrorDate | Should -Be '2026-12-14'
+        $s.LastCertWarnDate | Should -Be '2026-12-10'
+    }
+
     It 'starts fresh when the state file is corrupt' {
         $path = Join-Path $TestDrive 'broken.json'
         Set-Content -Path $path -Value '{ not json'
@@ -110,6 +119,30 @@ Describe 'State handling' {
     It 'starts fresh when no state file exists' {
         $s = Read-State -Path (Join-Path $TestDrive 'missing.json')
         @($s.AlertedSkus).Count | Should -Be 0
+    }
+}
+
+Describe 'Error cards' {
+    It 'maps known errors to a hint' {
+        Get-ErrorHint -Message 'Certificate ABC expired on 01/01/2026' | Should -Match 'Renew'
+        Get-ErrorHint -Message 'AADSTS700016: Application not found' | Should -Match 'installer again'
+        Get-ErrorHint -Message 'Authorization_RequestDenied' | Should -Match 'consent'
+        Get-ErrorHint -Message 'something odd' | Should -Match 'report.log'
+    }
+
+    It 'builds the same key for the same error with other IDs and times' {
+        $a = Get-ErrorKey -Message 'AADSTS700027 Trace ID: 0e1b2c3d-1111-2222-3333-444455556666 Timestamp: 2026-12-14 10:00:01Z'
+        $b = Get-ErrorKey -Message 'AADSTS700027 Trace ID: 9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff Timestamp: 2026-12-15 11:22:33Z'
+        $a | Should -Be $b
+    }
+
+    It 'creates a valid Adaptive Card with title and lines' {
+        $json = New-StatusCard -Title 'check failed' -Lines @('line one', 'line two') -Style attention
+        $card = ($json | ConvertFrom-Json).attachments[0].content
+        $card.type | Should -Be 'AdaptiveCard'
+        $card.body[0].text | Should -Be 'check failed'
+        $card.body[0].color | Should -Be 'attention'
+        $card.body[2].text | Should -Be 'line two'
     }
 }
 

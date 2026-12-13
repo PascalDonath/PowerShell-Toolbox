@@ -7,6 +7,8 @@ Monitors Microsoft 365 license availability and posts Adaptive Cards to a Micros
 > **No server to run it on?** The [Azure Automation variant](../M365-License-Report-AzureAutomation/) sends the same Teams cards from a runbook with a managed identity: no certificate, no secret, no host to patch.
 
 - **Shortage alert** – sent once per SKU as soon as available units drop to or below a threshold. Re-armed automatically when the SKU recovers.
+- **Problem cards** – if the license check fails (certificate expired or missing, app registration deleted, consent removed, Graph or network errors), a card with the error and what to do is posted once per day, and a *working again* card when it recovers. 30 days before the certificate expires a reminder is posted once per week.
+- **Heartbeat** – problems that stop the task before it can post (service account locked or password expired, webhook revoked, host offline) cannot be reported by the task itself. If the scheduled report does not arrive, check the task.
 - **Scheduled report** – full license table on the configured weekday(s) at or after the configured hour, priority licenses on top.
 - **App-only auth** against Microsoft Graph with a certificate. No client secret, no user account, least privilege (`Organization.Read.All`).
 - **No secrets in files** – the webhook URL lives in the service account's SecretManagement vault.
