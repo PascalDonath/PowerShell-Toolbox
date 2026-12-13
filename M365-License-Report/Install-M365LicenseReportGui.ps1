@@ -736,9 +736,10 @@ $BrushXaml
                 </DataTemplate>
               </DataGridTemplateColumn.CellTemplate>
             </DataGridTemplateColumn>
-            <DataGridTextColumn Header="SKU" Binding="{Binding Sku}" Width="170" Foreground="{DynamicResource Muted}">
+            <DataGridTextColumn Header="SKU" Binding="{Binding Sku}" Width="170">
               <DataGridTextColumn.ElementStyle>
-                <Style TargetType="TextBlock"><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style>
+                <!-- Color on the cell text: columns are not in the element tree, so DynamicResource on the column itself would not resolve -->
+                <Style TargetType="TextBlock"><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="Foreground" Value="{DynamicResource Muted}"/></Style>
               </DataGridTextColumn.ElementStyle>
             </DataGridTextColumn>
             <DataGridTextColumn Header="Available" Binding="{Binding Available}" Width="72">

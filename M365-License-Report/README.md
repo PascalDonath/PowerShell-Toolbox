@@ -67,6 +67,11 @@ Restarts itself elevated if needed. Seven pages: start and prerequisite check â†
 
 All long-running steps run in a background runspace, so the window stays responsive.
 
+| Start and prerequisite check | Admin sign-in |
+|---|---|
+| ![Setup wizard: start page with prerequisite check](docs/wizard-welcome.png) | ![Setup wizard: signed in, licenses loaded](docs/wizard-signin.png) |
+| Choose install, change or uninstall. Missing modules are detected and installed with one click. | One browser sign-in. The wizard reads the tenant's licenses and notes an app registration left over from an earlier attempt. |
+
 **Accessibility:** a **High contrast** switch in the sidebar changes all colors instantly; it is on automatically when Windows high contrast is active and then uses your Windows contrast colors. Text and controls meet WCAG 2.2 contrast, every control is reachable by keyboard with a visible focus outline, rows can be reordered with **Alt+Up / Alt+Down**, status changes are announced to screen readers, and animations are skipped when Windows animations are turned off.
 
 ## Option B â€“ Console installer
