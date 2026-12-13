@@ -147,6 +147,33 @@ function Resolve-ServiceAccountName {
     return $Name
 }
 
+function Test-StoreAppAlias {
+    <# True for Microsoft Store app execution aliases (...\WindowsApps\...). #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Path)
+    return [bool]($Path -match '\\WindowsApps\\')
+}
+
+function ConvertTo-TaskResultText {
+    <# Scheduled task result (UInt32) as hex plus a hint for common codes. #>
+    param([Parameter(Mandatory)][long]$Code)
+    $hex = '0x{0:X8}' -f ([uint32]($Code -band 0xFFFFFFFF))
+    $hint = switch ($hex) {
+        '0x00000000' { 'success' }
+        '0x00000001' { 'script error, see log' }
+        '0x80070002' { 'file not found (engine or script path)' }
+        '0x80070005' { 'access denied' }
+        '0x8007052E' { 'wrong user name or password' }
+        '0x80070569' { "missing right 'Log on as a batch job'" }
+        '0x00041301' { 'still running' }
+        '0x00041303' { 'not yet run' }
+        '0x800710E0' { 'refused by Task Scheduler (conditions or policy)' }
+        '0xC000013A' { 'terminated' }
+        default      { $null }
+    }
+    if ($hint) { return "$hex ($hint)" }
+    return $hex
+}
+
 function New-AppRegistrationBody {
     param(
         [Parameter(Mandatory)][string]$DisplayName,
@@ -262,13 +289,25 @@ function Test-SetupPrerequisite {
 }
 
 function Get-EngineExe {
+    <#
+        Path of the engine for the scheduled task. PowerShell 7 must be a machine-wide install:
+        the Microsoft Store version is an app alias that only works for the user who installed it.
+    #>
     param([ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell')
-    if ($Engine -eq 'pwsh') {
-        $cmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
-        if (-not $cmd) { throw 'Engine pwsh selected, but pwsh.exe was not found in PATH.' }
-        return $cmd.Source
+    if ($Engine -eq 'powershell') { return Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
+
+    $candidates = @(
+        (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'),
+        (Join-Path $env:ProgramFiles 'PowerShell\7-preview\pwsh.exe')
+    )
+    $cmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    $path = $candidates | Where-Object { $_ -and (Test-Path $_) -and -not (Test-StoreAppAlias -Path $_) } | Select-Object -First 1
+    if ($path) { return $path }
+    if ($cmd -and (Test-StoreAppAlias -Path $cmd.Source)) {
+        throw 'PowerShell 7 is installed from the Microsoft Store. That version only runs for your own account, not for a service account. Install it machine-wide (winget install Microsoft.PowerShell) or use Windows PowerShell 5.1.'
     }
-    return Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    throw 'PowerShell 7 (pwsh.exe) was not found. Install it (winget install Microsoft.PowerShell) or use Windows PowerShell 5.1.'
 }
 
 function Get-MissingEngineModule {
@@ -581,7 +620,7 @@ function Invoke-AsServiceAccount {
             # 267009 = running, 267011 = not yet run
         } while (($state -eq 'Running' -or $info.LastTaskResult -in 267009, 267011) -and (Get-Date) -lt $deadline)
         if ((Get-Date) -ge $deadline) { throw "Helper task '$tempTask' timed out after $($script:HelperTimeoutSec) s." }
-        return [int]$info.LastTaskResult
+        return [long]$info.LastTaskResult
     }
     finally {
         Stop-ScheduledTask -TaskName $tempTask -ErrorAction SilentlyContinue
@@ -619,7 +658,7 @@ function Set-WebhookSecret {
     }
     if ($rc -ne 0) {
         if (Test-Path $setupLog) { Get-Content $setupLog -Tail 5 | ForEach-Object { Write-SetupLog $_ -Level Detail } }
-        throw "Storing the secret failed (exit $rc). Check 'Log on as a batch job' and the password for $($Credential.UserName). Log: $setupLog"
+        throw "Storing the secret failed: $(ConvertTo-TaskResultText -Code $rc). Log: $setupLog"
     }
     Write-SetupLog "Webhook stored in vault '$VaultName' of $($Credential.UserName)." -Level Success
 }
@@ -672,7 +711,7 @@ function Invoke-ReportTest {
     }
     if ($rc -eq 0) { Write-SetupLog "$label succeeded." -Level Success }
     else {
-        Write-SetupLog "$label failed (exit $rc). Full output: $outFile" -Level Error
+        Write-SetupLog "$label failed: $(ConvertTo-TaskResultText -Code $rc). Full output: $outFile" -Level Error
         Write-SetupLog 'If the error mentions AADSTS700027/700016: a new app can take a few minutes until the certificate is accepted.' -Level Warn
     }
     return $rc

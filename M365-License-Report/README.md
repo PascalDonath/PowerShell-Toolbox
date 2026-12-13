@@ -248,6 +248,7 @@ Register-ScheduledTask -TaskName 'M365 License Report' -Action $action -Trigger 
 
 | Symptom | Cause / fix |
 |---|---|
+| `0x80070002` with PowerShell 7 as task engine | PowerShell 7 from the Microsoft Store is a per-user app alias the service account cannot start. Install it machine-wide (`winget install Microsoft.PowerShell`) or use Windows PowerShell 5.1. The installers detect this up front |
 | Installer: `Consent missing for scope(s)` | Sign in with an account that may consent to the listed delegated scopes |
 | Task does not start, event 101/104 with error `2147943785` | `0x80070569`: account lacks **Log on as a batch job**. The installers grant it; on domain-joined hosts check the user rights GPO |
 | Installer: `Storing the secret failed` | Service account lacks **Log on as a batch job**, or wrong password. See `setup.log` in the data folder |

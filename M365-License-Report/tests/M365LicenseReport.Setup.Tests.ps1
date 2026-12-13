@@ -170,6 +170,23 @@ Describe 'Add-PrivilegeSid' {
     }
 }
 
+Describe 'Engine and task result helpers' {
+    It 'detects Microsoft Store app aliases' {
+        Test-StoreAppAlias -Path 'C:\Users\Pascal\AppData\Local\Microsoft\WindowsApps\pwsh.exe' | Should -BeTrue
+        Test-StoreAppAlias -Path 'C:\Program Files\PowerShell\7\pwsh.exe' | Should -BeFalse
+    }
+
+    It 'formats <Code> as <Expected>' -TestCases @(
+        @{ Code = 0;          Expected = '0x00000000 (success)' }
+        @{ Code = 2147942402; Expected = '0x80070002 (file not found (engine or script path))' }
+        @{ Code = 2147943785; Expected = "0x80070569 (missing right 'Log on as a batch job')" }
+        @{ Code = 3221225786; Expected = '0xC000013A (terminated)' }
+        @{ Code = 42;         Expected = '0x0000002A' }
+    ) {
+        ConvertTo-TaskResultText -Code $Code | Should -Be $Expected
+    }
+}
+
 Describe 'New-AppRegistrationBody' {
     BeforeAll {
         $body = New-AppRegistrationBody -DisplayName 'Test' -CertificateBase64 'QUJD' -CertificateName 'CN=Test' -AppRoleId 'role-id'

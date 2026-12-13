@@ -936,6 +936,7 @@ $state = @{
     Credential  = $null
     Installed   = $false
     Status      = $null
+    EngineError = $null
     ExistingApp = @()
     CheckedAppName = $null
 }
@@ -1028,10 +1029,13 @@ function Update-Prerequisite {
     $engine = Get-Engine
     Start-Job2 -Script {
         param($Engine)
+        $exe = try { Get-EngineExe -Engine $Engine; $null } catch { $_.Exception.Message }
+        if ($exe) { throw $exe }
         [PSCustomObject]@{ Missing = @(Get-MissingEngineModule -Engine $Engine) }
     } -Arguments @{ Engine = $engine } -OnDone {
         param($result, $err)
-        if ($err) { $ui.PreEngine.Text = [char]0x2716 + "  Module check failed: $err"; return }
+        $script:state.EngineError = $err
+        if ($err) { $ui.PreEngine.Text = [char]0x2716 + "  $err"; $ui.BtnModules.Visibility = 'Collapsed'; return }
         $script:state.MissingMods = @($result.Missing | Where-Object { $_ })
         if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication) -and $script:state.MissingMods -notcontains 'Microsoft.Graph.Authentication') {
             $script:state.MissingMods += 'Microsoft.Graph.Authentication'
@@ -1429,6 +1433,7 @@ function Test-Page {
     switch ($page) {
         0 {
             if ($state.Job) { return 'Still checking prerequisites...' }
+            if ($state.EngineError -and -not $ui.RbUninstall.IsChecked) { return 'Choose Windows PowerShell 5.1 or install PowerShell 7 machine-wide.' }
             $graphMissing = $state.MissingMods -contains 'Microsoft.Graph.Authentication'
             if ($ui.RbUninstall.IsChecked) {
                 if ($graphMissing) { return 'Install the missing modules first.' }
