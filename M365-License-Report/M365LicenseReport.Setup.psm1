@@ -535,6 +535,25 @@ function Grant-BatchLogonRight {
     Set-BatchLogonRight -Account $Account
 }
 
+function Register-ProfileCleanupTask {
+    <#
+        Windows often keeps the profile of a batch logon loaded until the next restart.
+        A one-shot SYSTEM task removes it at startup and then deletes itself.
+    #>
+    param([Parameter(Mandatory)][string]$Sid, [Parameter(Mandatory)][string]$ProfilePath)
+    if ($Sid -notmatch '^S-1-5-21-[\d-]+$') { throw "Unexpected SID: $Sid" }
+    $taskName = "M365 License Report profile cleanup $Sid"
+    $script = "Get-CimInstance Win32_UserProfile -Filter `"SID='$Sid'`" | Remove-CimInstance; " +
+              "Unregister-ScheduledTask -TaskName '$taskName' -Confirm:`$false"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    $action    = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    $trigger   = New-ScheduledTaskTrigger -AtStartup
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+    Write-SetupLog "Profile $ProfilePath is still in use. It is removed automatically at the next restart." -Level Warn
+}
+
 function Remove-ServiceAccountAccess {
     <#
         Uninstall: a local account created by this setup is deleted together with its profile
@@ -560,9 +579,7 @@ function Remove-ServiceAccountAccess {
                 catch { if ($try -lt 6) { Start-Sleep -Seconds 10 } }
             }
             if ($removed) { Write-SetupLog 'Profile and its SecretStore removed.' -Level Success }
-            else {
-                Write-SetupLog "Profile $($userProfile.LocalPath) is still in use. After a restart run as admin: Get-CimInstance Win32_UserProfile -Filter `"SID='$sid'`" | Remove-CimInstance" -Level Warn
-            }
+            else { Register-ProfileCleanupTask -Sid $sid -ProfilePath $userProfile.LocalPath }
         }
         return $true
     }
