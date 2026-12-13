@@ -496,6 +496,14 @@ function Set-BatchLogonRight {
         if ($LASTEXITCODE -ne 0) { throw 'secedit export failed.' }
         $line = Select-String -Path $export -Pattern '^\s*SeBatchLogonRight\s*=\s*(.*)$' | Select-Object -First 1
         $current = if ($line) { $line.Matches[0].Groups[1].Value } else { '' }
+        # secedit exports resolvable accounts by name (svc-licreport) and others as *SID: normalize to *SID
+        $current = (@($current -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object {
+            if ($_.StartsWith('*')) { $_ }
+            else {
+                try { '*' + (New-Object Security.Principal.NTAccount($_)).Translate([Security.Principal.SecurityIdentifier]).Value }
+                catch { $_ }
+            }
+        })) -join ','
         $newValue = if ($Revoke) { Remove-PrivilegeSid -CurrentValue $current -Sid $sid } else { Add-PrivilegeSid -CurrentValue $current -Sid $sid }
         if ($null -eq $newValue) {
             $state = if ($Revoke) { 'does not have' } else { 'already has' }
@@ -545,8 +553,16 @@ function Remove-ServiceAccountAccess {
         Write-SetupLog "Local account $full deleted (created by this setup)." -Level Success
         $userProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue
         if ($userProfile) {
-            try { $userProfile | Remove-CimInstance -ErrorAction Stop; Write-SetupLog 'Profile and its SecretStore removed.' -Level Success }
-            catch { Write-SetupLog "Profile not removed ($($userProfile.LocalPath)): $($_.Exception.Message)" -Level Warn }
+            # The hive of a recent task run can stay loaded for a while: retry before giving up
+            $removed = $false
+            for ($try = 1; $try -le 6 -and -not $removed; $try++) {
+                try { $userProfile | Remove-CimInstance -ErrorAction Stop; $removed = $true }
+                catch { if ($try -lt 6) { Start-Sleep -Seconds 10 } }
+            }
+            if ($removed) { Write-SetupLog 'Profile and its SecretStore removed.' -Level Success }
+            else {
+                Write-SetupLog "Profile $($userProfile.LocalPath) is still in use. After a restart run as admin: Get-CimInstance Win32_UserProfile -Filter `"SID='$sid'`" | Remove-CimInstance" -Level Warn
+            }
         }
         return $true
     }

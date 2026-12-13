@@ -348,7 +348,7 @@ function Invoke-Install {
         if (-not $AppDisplayName) { throw 'Aborted: no app name.' }
         $appPlan = Resolve-LicenseReportApp -Existing @(Find-LicenseReportApp -DisplayName $AppDisplayName)
     }
-    if ($appPlan.Reuse) { Write-SetupLog "Existing app registration $($appPlan.Reuse.appId) is reused and gets the new certificate." }
+    if ($appPlan.Reuse) { Write-SetupLog "Existing app registration $($appPlan.Reuse.appId) is reused (same client ID)." }
     if ($appPlan.Others.Count) { Write-SetupLog "$($appPlan.Others.Count) more app(s) with this name exist from earlier runs. They are not changed." -Level Detail }
 
     $reuseCert = if (-not $NewCertificate) { Find-ReusableAuthCertificate -Subject $CertSubject -PreferThumbprint $(if ($current) { $current.CertificateThumbprint }) }
