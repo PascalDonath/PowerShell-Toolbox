@@ -182,6 +182,8 @@ Describe 'Engine and task result helpers' {
         @{ Code = 2147943785; Expected = "0x80070569 (missing right 'Log on as a batch job')" }
         @{ Code = 3221225786; Expected = '0xC000013A (terminated)' }
         @{ Code = 42;         Expected = '0x0000002A' }
+        @{ Code = -1978334957; Expected = '0x8A150113 (winget: package not supported on this system configuration)' }
+        @{ Code = -1;         Expected = '0xFFFFFFFF' }
     ) {
         ConvertTo-TaskResultText -Code $Code | Should -Be $Expected
     }

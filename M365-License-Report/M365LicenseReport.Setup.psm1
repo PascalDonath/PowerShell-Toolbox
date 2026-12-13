@@ -156,7 +156,9 @@ function Test-StoreAppAlias {
 function ConvertTo-TaskResultText {
     <# Scheduled task result (UInt32) as hex plus a hint for common codes. #>
     param([Parameter(Mandatory)][long]$Code)
-    $hex = '0x{0:X8}' -f ([uint32]($Code -band 0xFFFFFFFF))
+    # Signed codes (e.g. winget's -1978334957) map to their unsigned 32-bit value
+    $unsigned = if ($Code -lt 0) { $Code + 4294967296 } else { $Code }
+    $hex = '0x{0:X8}' -f [uint32]$unsigned
     $hint = switch ($hex) {
         '0x00000000' { 'success' }
         '0x00000001' { 'script error, see log' }
@@ -168,6 +170,7 @@ function ConvertTo-TaskResultText {
         '0x00041303' { 'not yet run' }
         '0x800710E0' { 'refused by Task Scheduler (conditions or policy)' }
         '0xC000013A' { 'terminated' }
+        '0x8A150113' { 'winget: package not supported on this system configuration' }
         default      { $null }
     }
     if ($hint) { return "$hex ($hint)" }
