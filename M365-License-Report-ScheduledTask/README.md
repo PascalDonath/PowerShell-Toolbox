@@ -80,7 +80,7 @@ All long-running steps run in a background runspace, so the window stays respons
 | ![Setup wizard: start page with prerequisite check](docs/wizard-welcome.png) | ![Setup wizard: signed in, licenses loaded](docs/wizard-signin.png) |
 | Choose install, change or uninstall. Missing modules are detected and installed with one click. | One browser sign-in. The wizard reads the tenant's licenses and reuses an app registration from an earlier installation instead of creating a new one. |
 | ![Setup wizard: license selection](docs/wizard-licenses.png) | ![Setup wizard: alerts and report schedule](docs/wizard-schedule.png) |
-| Tick licenses, rename them, set thresholds and drag rows into report order. Free licenses are suggested as report only. | Shortage alerts, report days and hour, and how often the task checks (5 to 1440 minutes, preset or own value). With alerts off the task only runs at the report times. |
+| Tick licenses, rename them, set thresholds and drag rows into report order. Free licenses are suggested as report only. | Shortage alerts, report days and hour, and how often the task checks (presets from 5 minutes to 24 hours, or *Custom* up to 31 days). With alerts off the task only runs at the report times. |
 | ![Setup wizard: app name, service account and webhook](docs/wizard-account.png) | ![Setup wizard: summary before anything is changed](docs/wizard-summary.png) |
 | App registration name for your naming convention, an existing or new service account, and the webhook URL (hidden, stored encrypted). | Everything at a glance before anything is changed. |
 

@@ -176,9 +176,10 @@ Describe 'Check interval helpers' {
         ConvertTo-IntervalMinute -Text ' 30 minutes ' | Should -Be 30
     }
 
-    It 'rejects values outside 5 to 1440 and text' {
+    It 'rejects values outside 5 to 44640 and text' {
         { ConvertTo-IntervalMinute -Text '4' } | Should -Throw
-        { ConvertTo-IntervalMinute -Text '1441' } | Should -Throw
+        { ConvertTo-IntervalMinute -Text '44641' } | Should -Throw
+        ConvertTo-IntervalMinute -Text '10080' | Should -Be 10080
         { ConvertTo-IntervalMinute -Text 'hourly' } | Should -Throw
     }
 

@@ -191,12 +191,12 @@ function Select-ReusableCertificate {
 }
 
 function ConvertTo-IntervalMinute {
-    <# Pure: check interval from user input ("15", "90 minutes"); 5 to 1440 minutes. #>
+    <# Pure: check interval from user input ("15", "90 minutes"); 5 minutes to 31 days (Task Scheduler limit). #>
     param([AllowEmptyString()][string]$Text)
-    $m = [regex]::Match([string]$Text, '^\s*(\d{1,4})\s*(min|minutes?)?\s*$')
-    if (-not $m.Success) { throw 'Enter the check interval in minutes (5 to 1440).' }
+    $m = [regex]::Match([string]$Text, '^\s*(\d{1,5})\s*(min|minutes?)?\s*$')
+    if (-not $m.Success) { throw 'Enter the check interval in minutes (5 to 44640, i.e. up to 31 days).' }
     $value = [int]$m.Groups[1].Value
-    if ($value -lt 5 -or $value -gt 1440) { throw 'The check interval must be between 5 and 1440 minutes.' }
+    if ($value -lt 5 -or $value -gt 44640) { throw 'The check interval must be between 5 minutes and 31 days (44640 minutes).' }
     return $value
 }
 
@@ -210,7 +210,7 @@ function Get-ReportTaskPlan {
     param(
         [bool]$AlertEnabled = $true,
         [bool]$ReportEnabled = $false,
-        [ValidateRange(5, 1440)][int]$IntervalMinutes = 15,
+        [ValidateRange(5, 44640)][int]$IntervalMinutes = 15,
         [string[]]$ReportDays = @(),
         [ValidateRange(0, 23)][int]$ReportHour = 8
     )
@@ -916,7 +916,7 @@ function Register-ReportTask {
         [Parameter(Mandatory)][pscredential]$Credential,
         [Parameter(Mandatory)][string]$InstallPath,
         [Parameter(Mandatory)][string]$TaskName,
-        [ValidateRange(5, 1440)][int]$IntervalMinutes = 15,
+        [ValidateRange(5, 44640)][int]$IntervalMinutes = 15,
         [ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell',
         [bool]$AlertEnabled = $true,
         [bool]$ReportEnabled = $false,
@@ -989,7 +989,7 @@ function Set-ReportTaskSchedule {
     #>
     param(
         [Parameter(Mandatory)][string]$TaskName,
-        [ValidateRange(5, 1440)][int]$IntervalMinutes = 15,
+        [ValidateRange(5, 44640)][int]$IntervalMinutes = 15,
         [bool]$AlertEnabled = $true,
         [bool]$ReportEnabled = $false,
         [string[]]$ReportDays = @(),

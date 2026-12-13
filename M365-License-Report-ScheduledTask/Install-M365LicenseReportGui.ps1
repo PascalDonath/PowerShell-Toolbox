@@ -817,11 +817,14 @@ $BrushXaml
           </Border>
           <Border Style="{StaticResource Card}">
             <StackPanel>
-              <TextBlock Text="Check interval (minutes)" Style="{StaticResource Label}"/>
-              <TextBlock x:Name="TxtIntervalHint" Style="{StaticResource Hint}" Text="How often the task checks for shortages. Determines how fast an alert arrives. Type any value from 5 to 1440 or pick a preset."/>
+              <TextBlock Text="Check interval" Style="{StaticResource Label}"/>
+              <TextBlock x:Name="TxtIntervalHint" Style="{StaticResource Hint}" Text="How often the task checks for shortages. Determines how fast an alert arrives."/>
               <StackPanel Orientation="Horizontal">
-                <TextBox x:Name="TxtInterval" Text="15" Width="90" MaxLength="4" AutomationProperties.Name="Check interval in minutes"/>
-                <ComboBox x:Name="CmbIntervalPreset" Width="150" Margin="8,0,0,0" AutomationProperties.Name="Check interval presets"/>
+                <ComboBox x:Name="CmbInterval" Width="170" AutomationProperties.Name="Check interval"/>
+                <TextBox x:Name="TxtIntervalCustom" Width="90" MaxLength="5" Margin="8,0,0,0" Visibility="Collapsed" VerticalContentAlignment="Center"
+                         Height="{Binding ActualHeight, ElementName=CmbInterval}" AutomationProperties.Name="Custom check interval in minutes"/>
+                <TextBlock x:Name="LblIntervalUnit" Text="minutes (5 to 44640)" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"
+                           Foreground="{DynamicResource Muted}"/>
               </StackPanel>
             </StackPanel>
           </Border>
@@ -1136,7 +1139,11 @@ function Update-LicenseCount {
     if ($sel.Count -and $state.Flow[$state.Index] -eq 2) { $ui.TxtError.Text = '' }
 }
 
-function Get-UiInterval { if ($ui.ChkAlerts.IsChecked) { ConvertTo-IntervalMinute -Text $ui.TxtInterval.Text } else { 15 } }
+function Get-UiInterval {
+    if (-not $ui.ChkAlerts.IsChecked) { return 15 }
+    if ($ui.CmbInterval.SelectedItem -eq $IntervalCustom) { return ConvertTo-IntervalMinute -Text $ui.TxtIntervalCustom.Text }
+    return $IntervalPresets[[string]$ui.CmbInterval.SelectedItem]
+}
 
 function Get-UiTaskPlan {
     Get-ReportTaskPlan -AlertEnabled ([bool]$ui.ChkAlerts.IsChecked) -ReportEnabled ([bool]$ui.ChkReport.IsChecked) `
@@ -1522,7 +1529,7 @@ function Test-Page {
         3 {
             if ($ui.ChkReport.IsChecked -and @(Get-ReportDay).Count -eq 0) { return 'Select at least one report day.' }
             if (-not $ui.ChkReport.IsChecked -and -not $ui.ChkAlerts.IsChecked) { return 'Enable alerts, the report, or both.' }
-            if ($ui.ChkAlerts.IsChecked) { try { $null = ConvertTo-IntervalMinute -Text $ui.TxtInterval.Text } catch { return $_.Exception.Message } }
+            if ($ui.ChkAlerts.IsChecked) { try { $null = Get-UiInterval } catch { return $_.Exception.Message } }
         }
         5 {
             if ($state.Mode -eq 'Install' -and (Resolve-LicenseReportApp -Existing @($state.ExistingApp)).Conflict) {
@@ -1565,7 +1572,7 @@ function Move-Next {
         $state.Current = if (Test-Path $cfgPath) { Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
         Update-CertChoice
         $taskInterval = Get-ReportTaskInterval -TaskName $TaskName
-        if ($taskInterval) { $ui.TxtInterval.Text = [string]$taskInterval }   # show what the installed task really uses
+        if ($taskInterval) { Set-UiInterval -Minutes $taskInterval }   # show what the installed task really uses
         Update-IntervalState
         if ($state.Mode -eq 'Reconfigure' -and -not $state.Current) { $ui.TxtError.Text = "No installation found at $cfgPath."; return }
         if ($state.Mode -eq 'Install' -and $state.Current) {
@@ -1978,24 +1985,41 @@ $ui.TxtAppName.Text     = $AppDisplayName
 $ui.TxtAccount.Text     = $DefaultAccount
 0..23 | ForEach-Object { $null = $ui.CmbHour.Items.Add(('{0:00}:00' -f $_)) }
 $ui.CmbHour.SelectedIndex = 8
-$ui.CmbIntervalPreset.Items.Add('Presets...') | Out-Null
-5, 10, 15, 30, 60, 120, 240, 1440 | ForEach-Object { $null = $ui.CmbIntervalPreset.Items.Add("$_ minutes") }
-$ui.CmbIntervalPreset.SelectedIndex = 0
-$ui.CmbIntervalPreset.Add_SelectionChanged({
-    if ($ui.CmbIntervalPreset.SelectedIndex -gt 0) {
-        $ui.TxtInterval.Text = ($ui.CmbIntervalPreset.SelectedItem -split ' ')[0]
-        $ui.CmbIntervalPreset.SelectedIndex = 0
-    }
-})
+# Check interval: presets plus "Custom..." with a numbers-only field
+$script:IntervalPresets = [ordered]@{
+    '5 minutes' = 5; '10 minutes' = 10; '15 minutes' = 15; '30 minutes' = 30
+    '1 hour' = 60; '2 hours' = 120; '4 hours' = 240; '12 hours' = 720; '24 hours' = 1440
+}
+$script:IntervalCustom = 'Custom...'
+foreach ($k in $IntervalPresets.Keys) { $null = $ui.CmbInterval.Items.Add($k) }
+$null = $ui.CmbInterval.Items.Add($IntervalCustom)
+$ui.CmbInterval.SelectedItem = '15 minutes'
+
+function Update-IntervalCustom {
+    $custom = $ui.CmbInterval.SelectedItem -eq $IntervalCustom
+    $vis = if ($custom) { 'Visible' } else { 'Collapsed' }
+    $ui.TxtIntervalCustom.Visibility = $vis
+    $ui.LblIntervalUnit.Visibility = $vis
+    if ($custom -and -not $ui.TxtIntervalCustom.Text) { $ui.TxtIntervalCustom.Text = '45' }
+    if ($custom) { $null = $ui.TxtIntervalCustom.Focus() }
+}
+$ui.CmbInterval.Add_SelectionChanged({ Update-IntervalCustom })
+# Digits only (typing); pasted text is checked on Next
+$ui.TxtIntervalCustom.Add_PreviewTextInput({ param($s, $e) $e.Handled = $e.Text -notmatch '^\d+$' })
+
+function Set-UiInterval {
+    param([int]$Minutes)
+    $preset = @($IntervalPresets.Keys | Where-Object { $IntervalPresets[$_] -eq $Minutes })
+    if ($preset.Count) { $ui.CmbInterval.SelectedItem = $preset[0] }
+    else { $ui.TxtIntervalCustom.Text = [string]$Minutes; $ui.CmbInterval.SelectedItem = $IntervalCustom }
+}
 
 function Update-IntervalState {
     # Report only: the task runs at the report times, no interval needed
     $alerts = [bool]$ui.ChkAlerts.IsChecked
-    $ui.TxtInterval.IsEnabled = $alerts
-    $ui.CmbIntervalPreset.IsEnabled = $alerts
-    $ui.TxtIntervalHint.Text = if ($alerts) {
-        'How often the task checks for shortages. Determines how fast an alert arrives. Type any value from 5 to 1440 or pick a preset.'
-    }
+    $ui.CmbInterval.IsEnabled = $alerts
+    $ui.TxtIntervalCustom.IsEnabled = $alerts
+    $ui.TxtIntervalHint.Text = if ($alerts) { 'How often the task checks for shortages. Determines how fast an alert arrives.' }
     else { 'Alerts are off: the task only runs on the report days at the report hour, no interval needed.' }
 }
 $ui.ChkAlerts.Add_Click({ Update-IntervalState })
