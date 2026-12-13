@@ -652,7 +652,8 @@ $BrushXaml
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                   </Grid.ColumnDefinitions>
-                  <TextBox x:Name="TxtPwshCmd" Grid.Column="0" IsReadOnly="True" FontFamily="Consolas" VerticalContentAlignment="Center"
+                  <TextBox x:Name="TxtPwshCmd" Grid.Column="0" IsReadOnly="True" FontFamily="Consolas" FontSize="12.5" Padding="8,6" VerticalContentAlignment="Center"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                            AutomationProperties.Name="Install command for PowerShell 7"/>
                   <Button x:Name="BtnCopyPwshCmd" Grid.Column="1" Content="Copy" Margin="8,0,0,0"/>
                   <Button x:Name="BtnRecheckPwsh" Grid.Column="2" Content="Check again" Margin="8,0,0,0"/>
@@ -1051,7 +1052,11 @@ function Update-Prerequisite {
         param($result, $err)
         $script:state.EngineError = $err
         $ui.PnlPwshHint.Visibility = if ($err -and (Get-Engine) -eq 'pwsh') { 'Visible' } else { 'Collapsed' }
-        if ($err) { $ui.PreEngine.Text = [char]0x2716 + "  $err"; $ui.BtnModules.Visibility = 'Collapsed'; return }
+        if ($err) {
+            # Short status line when the hint panel below explains the fix
+            $msg = if ((Get-Engine) -eq 'pwsh') { 'PowerShell 7 is not installed for all users' } else { "$err" }
+            $ui.PreEngine.Text = [char]0x2716 + "  $msg"; $ui.BtnModules.Visibility = 'Collapsed'; return
+        }
         $script:state.MissingMods = @($result.Missing | Where-Object { $_ })
         if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication) -and $script:state.MissingMods -notcontains 'Microsoft.Graph.Authentication') {
             $script:state.MissingMods += 'Microsoft.Graph.Authentication'
