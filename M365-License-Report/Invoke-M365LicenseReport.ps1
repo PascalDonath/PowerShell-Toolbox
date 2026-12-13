@@ -112,7 +112,7 @@ function Get-AuthCertificate {
     if (-not $cert.HasPrivateKey) { throw "Certificate $thumb has no private key (or no access to it)." }
     if ($cert.NotAfter -lt (Get-Date)) { throw "Certificate $thumb expired on $($cert.NotAfter)." }
     if ($cert.NotAfter -lt (Get-Date).AddDays($CertWarnDays)) {
-        Write-Log -Level WARN -Message "Certificate $thumb expires on $($cert.NotAfter). Renew it."
+        Write-Log -Level WARN -Message "Certificate $thumb expires on $($cert.NotAfter). Renew it: wizard > Renew certificate, or Install-M365LicenseReport.ps1 -RenewCertificate."
     }
     return $cert
 }

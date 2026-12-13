@@ -905,6 +905,60 @@ function Invoke-ReportTest {
     return $rc
 }
 
+function Invoke-ReportTask {
+    <# Starts the scheduled task (stored credentials, no password needed) and returns its LastTaskResult. #>
+    param([Parameter(Mandatory)][string]$TaskName, [int]$TimeoutSeconds = 180)
+    Start-ScheduledTask -TaskName $TaskName
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    Start-Sleep -Seconds 3
+    while ((Get-ScheduledTask -TaskName $TaskName).State -eq 'Running' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
+    return [long](Get-ScheduledTaskInfo -TaskName $TaskName).LastTaskResult
+}
+
+function Update-AuthCertificate {
+    <#
+        Renewal: new certificate for the existing app registration. The task keeps running as the same
+        account; config.json gets the new thumbprint (backup kept). Verified by a real task run.
+        The old certificate is removed from the app at once and locally after a successful run.
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][string]$ConfigPath,
+        [Parameter(Mandatory)][string]$TaskName,
+        [Parameter(Mandatory)][string]$Subject,
+        [int]$Years = 2
+    )
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $task) { throw "Scheduled task '$TaskName' not found. Install first." }
+    $account = Resolve-ServiceAccountName -Name $task.Principal.UserId
+
+    $app = Invoke-Graph -Uri "v1.0/applications(appId='$($Config.ClientId)')?`$select=id,appId,displayName"
+    Write-SetupLog "App registration $($app.appId) ($($app.displayName))." -Level Detail
+
+    $cert = New-AuthCertificate -Subject $Subject -Years $Years -Account $account
+    $null = New-LicenseReportApp -DisplayName $app.displayName -Certificate $cert `
+        -CertificateName "$Subject $($cert.NotAfter.ToString('yyyy-MM-dd'))" -ExistingApp $app
+
+    $Config.CertificateThumbprint = $cert.Thumbprint
+    Save-ReportConfig -Config $Config -Path $ConfigPath -Backup
+
+    # New key credentials need a moment until Entra accepts them
+    Write-SetupLog 'Test run of the scheduled task (waits for Entra to accept the new certificate)...'
+    $code = $null
+    foreach ($wait in 20, 40, 60) {
+        Start-Sleep -Seconds $wait
+        $code = Invoke-ReportTask -TaskName $TaskName
+        if ($code -eq 0) { break }
+        Write-SetupLog "Task result $(ConvertTo-TaskResultText -Code $code), retrying..." -Level Detail
+    }
+    if ($code -ne 0) { throw "Task run failed after renewal: $(ConvertTo-TaskResultText -Code $code). See the report log in the data folder." }
+    Write-SetupLog 'Task run with the new certificate succeeded.' -Level Success
+
+    Remove-StaleAuthCertificate -Subject $Subject -KeepThumbprint $cert.Thumbprint
+    Write-SetupLog "Certificate renewed, valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))." -Level Success
+    return $cert
+}
+
 function Remove-LicenseReport {
     <# Removes task, app registration (if Graph is connected), certificate and folders. #>
     param(

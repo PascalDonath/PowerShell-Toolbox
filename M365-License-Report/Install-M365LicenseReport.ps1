@@ -35,6 +35,9 @@
     .\Install-M365LicenseReport.ps1 -TenantId 'contoso.onmicrosoft.com'
 
 .EXAMPLE
+    .\Install-M365LicenseReport.ps1 -RenewCertificate
+
+.EXAMPLE
     .\Install-M365LicenseReport.ps1 -Reconfigure
 #>
 [CmdletBinding(DefaultParameterSetName = 'Install')]
@@ -69,7 +72,8 @@ param(
 
     # --- Modes ---
     [Parameter(ParameterSetName = 'Reconfigure')][switch]$Reconfigure,
-    [Parameter(ParameterSetName = 'Uninstall')][switch]$Uninstall
+    [Parameter(ParameterSetName = 'Uninstall')][switch]$Uninstall,
+    [Parameter(ParameterSetName = 'Renew')][switch]$RenewCertificate
 )
 
 # --- Constants ---
@@ -439,6 +443,24 @@ function Invoke-Reconfigure {
     Write-SetupLog "Backup: $configPath.bak. Takes effect on the next task run."
 }
 
+function Invoke-Renew {
+    Assert-Ready
+    $configPath = Join-Path $InstallPath 'config.json'
+    if (-not (Test-Path $configPath)) { throw "No installation found ($configPath)." }
+    $current = Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $old = Get-Item -Path "Cert:\LocalMachine\My\$($current.CertificateThumbprint)" -ErrorAction SilentlyContinue
+
+    Write-SetupLog 'Renew certificate' -Level Step
+    Write-SetupLog "App           : $($current.ClientId)"
+    Write-SetupLog "Current       : $($current.CertificateThumbprint)$(if ($old) { ", valid until $($old.NotAfter.ToString('yyyy-MM-dd'))" } else { ' (not found on this computer)' })"
+    Write-SetupLog "New           : $CertSubject, $CertValidYears years, non-exportable"
+    Write-SetupLog 'The old certificate stops working as soon as the new one is set.' -Level Detail
+    if (-not (Read-YesNo -Prompt 'Renew now?')) { throw 'Aborted by user.' }
+
+    $null = Connect-SetupGraph -Scopes $UninstallScopes -TenantId $current.TenantId -UseDeviceCode:$UseDeviceCode
+    $null = Update-AuthCertificate -Config $current -ConfigPath $configPath -TaskName $TaskName -Subject $CertSubject -Years $CertValidYears
+}
+
 function Invoke-Uninstall {
     Assert-Ready
     $configPath = Join-Path $InstallPath 'config.json'
@@ -467,6 +489,7 @@ try {
     switch ($PSCmdlet.ParameterSetName) {
         'Reconfigure' { Invoke-Reconfigure }
         'Uninstall'   { Invoke-Uninstall }
+        'Renew'       { Invoke-Renew }
         default       { Invoke-Install }
     }
 }

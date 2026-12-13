@@ -1,0 +1,30 @@
+name: Release
+
+# Push a tag like v1.0.0 to publish a release with one ZIP per tool.
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ZIPs (tool folder without tests)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for dir in M365-License-Report; do
+            (cd "$dir" && zip -r -X "../dist/$dir.zip" . -x 'tests/*')
+          done
+          ls -l dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

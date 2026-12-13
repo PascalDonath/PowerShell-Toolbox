@@ -50,6 +50,8 @@ Available units = `prepaidUnits.enabled - consumedUnits`, matching the Microsoft
 - A Teams channel webhook: channel → **⋯ → Workflows → "Send webhook alerts to a channel"** → copy the URL (see [notes on the webhook](#webhook-notes))
 - Missing modules (`Microsoft.Graph.Authentication`, `SecretManagement`, `SecretStore`) are detected and installed on request
 
+**Download:** [M365-License-Report.zip](https://github.com/PascalDonath/PowerShell-Toolbox/releases/latest/download/M365-License-Report.zip) from the latest release (contains only this tool), or clone the repository:
+
 ```powershell
 git clone https://github.com/PascalDonath/PowerShell-Toolbox.git
 cd .\PowerShell-Toolbox\M365-License-Report
@@ -63,7 +65,7 @@ cd .\PowerShell-Toolbox\M365-License-Report
 .\Install-M365LicenseReportGui.ps1
 ```
 
-Restarts itself elevated if needed. Seven pages: start and prerequisite check → admin sign-in → license table (tick licenses, edit names and thresholds, drag rows to set the report order) → alerts, report days, hour and check interval → app registration name, service account (existing or new local) and webhook → summary → live progress with DryRun and *Send test report*. Nothing is changed before the summary. Run it again to change licenses or to uninstall.
+Restarts itself elevated if needed. Seven pages: start and prerequisite check → admin sign-in → license table (tick licenses, edit names and thresholds, drag rows to set the report order) → alerts, report days, hour and check interval → app registration name, service account (existing or new local) and webhook → summary → live progress with DryRun and *Send test report*. Nothing is changed before the summary. Run it again to change licenses, renew the certificate or uninstall.
 
 All long-running steps run in a background runspace, so the window stays responsive.
 
@@ -109,6 +111,7 @@ All defaults (paths, names, interval, certificate lifetime, vault) are parameter
 |---|---|
 | Change licenses, thresholds, priority or schedule | `.\Install-M365LicenseReport.ps1 -Reconfigure` |
 | Use Out-GridView for the license selection | add `-UseGridView` |
+| Renew the certificate (new key pair, same app registration, verified by a task run) | `.\Install-M365LicenseReport.ps1 -RenewCertificate` |
 | Remove task, app registration, certificate and folders. A local account the installer created is deleted with its profile; any other account only loses **Log on as a batch job** | `.\Install-M365LicenseReport.ps1 -Uninstall` |
 | Rotate the webhook URL | `runas /user:CONTOSO\svc-licreport powershell.exe`, then `C:\Scripts\M365LicenseReport\Set-M365LicenseReportSecret.ps1` |
 
@@ -220,6 +223,20 @@ Register-ScheduledTask -TaskName 'M365 License Report' -Action $action -Trigger 
 
 `LastTaskResult` `0` = success, `1` = error (see log). The report is sent on the first run at or after `Report.Hour`, so it does not depend on an exact start time.
 
+## Design decisions
+
+| Decision | Why | Trade-off |
+|---|---|---|
+| Scheduled task on a Windows host instead of Azure Automation or Azure Functions | Works without an Azure subscription and in isolated or classified environments where cloud automation is not allowed. Most M365 teams already run a management server. | Needs a host that runs 24/7 and is patched. A cloud variant with managed identity removes the certificate entirely. |
+| Certificate instead of client secret | Secrets leak into scripts and logs and need rotation by hand. The private key here is non-exportable and readable only by the service account. | Renewal every 1-5 years (built-in renewal mode). |
+| `Organization.Read.All` application permission | The smallest Graph permission that returns `subscribedSkus`. | Still tenant-wide read of organization data; no smaller scope exists. |
+| Dedicated service account, *Log on as a batch job* only | Least privilege on the host; the account cannot log on interactively by policy and can be removed cleanly. SYSTEM would give the task far more rights than it needs. | Password of the account must be managed (or use a domain account with your existing process). |
+| Webhook URL in the service account's SecretStore | The URL is a bearer credential: anyone who has it can post to the channel. DPAPI ties it to the account and host. | Rotation must run as that account (`Set-M365LicenseReportSecret.ps1`). |
+| Teams Workflows webhook instead of Graph `ChannelMessage.Send` | Posting via Graph requires delegated user context; an application cannot post normal channel messages. Workflows need no extra app permission. | The workflow belongs to the user who created it (see below). |
+| PowerShell, no compiled code | Admins can read and audit every line before running it as administrator. The wizard is plain WPF, no extra dependencies. | The wizard is one large script; a compiled app would be easier to unit test. |
+| Windows PowerShell 5.1 and PowerShell 7 | 5.1 is on every Windows host today but deprecated since 2026; 7 is the future engine. Since 7.7 PowerShell ships only as MSIX (per user), so the task uses 7.6 LTS (MSI) for all users. | Two engines to test (CI runs both). |
+| Reuse app registration and certificate on reinstall | Keeps the client ID stable for sign-in logs, Conditional Access exclusions and documentation. | An app with the same name not created by the installer is never touched; you choose another name. |
+
 ## Webhook notes
 
 - Office 365 connectors (Incoming Webhook) are retired, use **Workflows**.
@@ -266,7 +283,12 @@ Register-ScheduledTask -TaskName 'M365 License Report' -Action $action -Trigger 
 
 ## Maintenance
 
-- **Certificate renewal**: the script logs a warning 30 days before expiry. Create a new certificate, upload it to the app, update `CertificateThumbprint`, remove the old one from app and store.
+- **Certificate renewal**: the script logs a warning 30 days before expiry. Renew with the wizard (*Renew certificate*) or `.\Install-M365LicenseReport.ps1 -RenewCertificate`: new non-exportable certificate, set on the existing app registration, new thumbprint in `config.json` (backup kept), verified by a run of the scheduled task, old certificate removed. Manually:
+  1. `New-SelfSignedCertificate` as in [Option C, step 2](#2-certificate) and grant the service account read access to the key
+  2. Entra admin center → App registrations → the app → **Certificates & secrets** → upload the new `.cer`, delete the old one
+  3. Set `CertificateThumbprint` in `config.json` to the new thumbprint
+  4. Run the task once (`Start-ScheduledTask`), check `report.log`, then delete the old certificate from `Cert:\LocalMachine\My`
+- **Code signing**: the scripts are not signed. Where the execution policy is `AllSigned`, sign them with your internal code signing certificate (`Set-AuthenticodeSignature`) after reviewing them.
 - **gMSA**: SecretStore needs a user profile that a gMSA cannot set up interactively. Use a profile-independent vault (e.g. Azure Key Vault) or `Webhook.Url` with restricted NTFS permissions.
 
 ## License

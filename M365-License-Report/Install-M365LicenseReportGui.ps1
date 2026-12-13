@@ -628,6 +628,7 @@ $BrushXaml
               <TextBlock Text="What do you want to do?" Style="{StaticResource Label}" Margin="0,0,0,6"/>
               <RadioButton x:Name="RbInstall" Content="Install - certificate, app registration, scheduled task" IsChecked="True" GroupName="Mode"/>
               <RadioButton x:Name="RbReconfigure" Content="Change licenses, thresholds, priority or schedule" GroupName="Mode"/>
+              <RadioButton x:Name="RbRenew" Content="Renew certificate - new certificate for the existing app registration" GroupName="Mode"/>
               <RadioButton x:Name="RbUninstall" Content="Uninstall - remove task, app registration, certificate and files" GroupName="Mode"/>
             </StackPanel>
           </Border>
@@ -1113,7 +1114,7 @@ function Show-Page {
     $ui.BtnBack.IsEnabled = $state.Index -gt 0 -and $page -ne 6
     $ui.BtnNext.Visibility = if ($page -eq 6) { 'Collapsed' } else { 'Visible' }
     $ui.BtnNext.Content = if ($page -eq 5) {
-        switch ($state.Mode) { 'Install' { 'Install' } 'Reconfigure' { 'Save' } 'Uninstall' { 'Remove' } }
+        switch ($state.Mode) { 'Install' { 'Install' } 'Reconfigure' { 'Save' } 'Renew' { 'Renew' } 'Uninstall' { 'Remove' } }
     } elseif ($page -eq 1 -and -not $state.SignedIn) { 'Sign in' } else { 'Next' }
 
     switch ($page) {
@@ -1270,6 +1271,21 @@ function Update-Summary {
     $panel.Children.Clear()
     $yes = [string][char]0x2714 + '  '
     switch ($state.Mode) {
+        'Renew' {
+            $ui.TxtSummaryLead.Text = 'Nothing has been changed yet. You will be asked to sign in to update the app registration.'
+            $ui.ChkDryRun.Visibility = 'Collapsed'
+            $oldCert = if ($state.Current) { Get-Item -Path "Cert:\LocalMachine\My\$($state.Current.CertificateThumbprint)" -ErrorAction SilentlyContinue }
+            $rows = @(
+                , @('App registration', $(if ($state.Current) { $state.Current.ClientId } else { '-' }))
+                , @('Current certificate', (New-UiValue -Text $(if ($oldCert) { "valid until $($oldCert.NotAfter.ToString('yyyy-MM-dd'))" } else { 'not found on this computer' }) -Chips @(New-UiChip -Text 'replaced' -Kind Muted)))
+                , @('New certificate', (New-UiValue -Text $CertSubject -Chips @(
+                    (New-UiChip -Text "$($ui.CmbCertYears.SelectedItem) years" -Kind Muted),
+                    (New-UiChip -Text 'non-exportable key' -Kind Muted))))
+                , @('Check', 'Test run of the scheduled task with the new certificate')
+            )
+            $panel.Children.Add((New-SummaryCard -Title 'Renew certificate' -Rows $rows)) | Out-Null
+            return
+        }
         'Uninstall' {
             $ui.TxtSummaryLead.Text = 'Nothing has been removed yet. You will be asked to sign in to delete the app registration.'
             $ui.ChkDryRun.Visibility = 'Collapsed'
@@ -1479,9 +1495,9 @@ function Test-Page {
     switch ($page) {
         0 {
             if ($state.Job) { return 'Still checking prerequisites...' }
-            if ($state.EngineError -and -not $ui.RbUninstall.IsChecked) { return 'Choose Windows PowerShell 5.1 or install PowerShell 7 for all users.' }
+            if ($state.EngineError -and -not ($ui.RbUninstall.IsChecked -or $ui.RbRenew.IsChecked)) { return 'Choose Windows PowerShell 5.1 or install PowerShell 7 for all users.' }
             $graphMissing = $state.MissingMods -contains 'Microsoft.Graph.Authentication'
-            if ($ui.RbUninstall.IsChecked) {
+            if ($ui.RbUninstall.IsChecked -or $ui.RbRenew.IsChecked) {
                 if ($graphMissing) { return 'Install the missing modules first.' }
             }
             elseif ($state.MissingMods.Count) { return 'Install the missing modules first.' }
@@ -1532,8 +1548,8 @@ function Move-Next {
     $page = $state.Flow[$state.Index]
 
     if ($page -eq 0) {
-        $state.Mode = if ($ui.RbReconfigure.IsChecked) { 'Reconfigure' } elseif ($ui.RbUninstall.IsChecked) { 'Uninstall' } else { 'Install' }
-        $state.Flow = switch ($state.Mode) { 'Install' { @(0, 1, 2, 3, 4, 5, 6) } 'Reconfigure' { @(0, 1, 2, 3, 5, 6) } 'Uninstall' { @(0, 5, 6) } }
+        $state.Mode = if ($ui.RbReconfigure.IsChecked) { 'Reconfigure' } elseif ($ui.RbUninstall.IsChecked) { 'Uninstall' } elseif ($ui.RbRenew.IsChecked) { 'Renew' } else { 'Install' }
+        $state.Flow = switch ($state.Mode) { 'Install' { @(0, 1, 2, 3, 4, 5, 6) } 'Reconfigure' { @(0, 1, 2, 3, 5, 6) } default { @(0, 5, 6) } }
         $cfgPath = Join-Path $ui.TxtInstallPath.Text 'config.json'
         $state.Current = if (Test-Path $cfgPath) { Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
         Update-CertChoice
@@ -1608,7 +1624,7 @@ function Start-MainAction {
             if ($script:state.Mode -eq 'Install') { Write-UiLog -Message 'Fix the cause and run the wizard again. Use "Uninstall" to remove what was already created.' -Level Warn }
             return
         }
-        $ui.TxtProgressTitle.Text = switch ($script:state.Mode) { 'Install' { 'Setup complete' } 'Reconfigure' { 'Settings saved' } 'Uninstall' { 'Removed' } }
+        $ui.TxtProgressTitle.Text = switch ($script:state.Mode) { 'Install' { 'Setup complete' } 'Reconfigure' { 'Settings saved' } 'Renew' { 'Certificate renewed' } 'Uninstall' { 'Removed' } }
         if ($script:state.Mode -eq 'Install') {
             $script:state.Installed = $true
             $ui.BtnTestReport.Visibility = 'Visible'
@@ -1702,6 +1718,22 @@ function Start-MainAction {
                     -AlertEnabled $Alert -ReportEnabled $Report -ReportDays $Days -ReportHour $Hour
                 Save-ReportConfig -Config $updated -Path $Path -Backup
                 Write-SetupLog "Backup: $Path.bak. Takes effect on the next task run." -Level Detail
+                return 'ok'
+            }
+        }
+        'Renew' {
+            Start-Job2 -OnDone $onDone -Arguments @{
+                ConfigPath = (Join-Path $installPath 'config.json'); TaskName = $TaskName; Current = $state.Current
+                Scopes = $UninstallScopes; UseDeviceCode = [bool]$ui.ChkDeviceCode.IsChecked
+                Subject = $CertSubject; Years = [int]$ui.CmbCertYears.SelectedItem
+            } -Script {
+                param($ConfigPath, $TaskName, $Current, $Scopes, $UseDeviceCode, $Subject, $Years)
+                $ErrorActionPreference = 'Stop'
+                if (-not $Current) { throw 'No installation found.' }
+                Write-SetupLog 'Sign in (to update the app registration)' -Level Step
+                $null = Connect-SetupGraph -Scopes $Scopes -TenantId $Current.TenantId -UseDeviceCode:$UseDeviceCode
+                Write-SetupLog 'Renew certificate' -Level Step
+                $null = Update-AuthCertificate -Config $Current -ConfigPath $ConfigPath -TaskName $TaskName -Subject $Subject -Years $Years
                 return 'ok'
             }
         }
@@ -1939,6 +1971,7 @@ Update-AccountMode
 $installed = (Test-Path (Join-Path $InstallPath 'config.json')) -or [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
 $ui.RbReconfigure.IsEnabled = $installed
 $ui.RbUninstall.IsEnabled   = $installed
+$ui.RbRenew.IsEnabled       = $installed
 
 # Prefer PowerShell 7 when a machine-wide install exists (Windows PowerShell 5.1 is deprecated)
 if (Test-PowerShell7Usable) { $ui.CmbEngine.SelectedIndex = 1 }
