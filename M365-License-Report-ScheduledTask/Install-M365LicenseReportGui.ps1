@@ -821,8 +821,8 @@ $BrushXaml
               <TextBlock x:Name="TxtIntervalHint" Style="{StaticResource Hint}" Text="How often the task checks for shortages. Determines how fast an alert arrives."/>
               <StackPanel Orientation="Horizontal">
                 <ComboBox x:Name="CmbInterval" Width="170" AutomationProperties.Name="Check interval"/>
-                <TextBox x:Name="TxtIntervalCustom" Width="90" MaxLength="5" Margin="8,0,0,0" Visibility="Collapsed" VerticalContentAlignment="Center"
-                         Height="{Binding ActualHeight, ElementName=CmbInterval}" AutomationProperties.Name="Custom check interval in minutes" ToolTip="Minutes"/>
+                <TextBox x:Name="TxtIntervalCustom" Width="90" MaxLength="5" Margin="8,2,0,10" Padding="8,0" MinHeight="36" Visibility="Collapsed"
+                         AutomationProperties.Name="Custom check interval in minutes" ToolTip="Minutes"/>
               </StackPanel>
             </StackPanel>
           </Border>
