@@ -1029,8 +1029,8 @@ function Update-Prerequisite {
     $engine = Get-Engine
     Start-Job2 -Script {
         param($Engine)
-        $exe = try { Get-EngineExe -Engine $Engine; $null } catch { $_.Exception.Message }
-        if ($exe) { throw $exe }
+        # Throws with a clear message if the engine cannot be used (e.g. Store version of PowerShell 7)
+        $null = Get-EngineExe -Engine $Engine
         [PSCustomObject]@{ Missing = @(Get-MissingEngineModule -Engine $Engine) }
     } -Arguments @{ Engine = $engine } -OnDone {
         param($result, $err)
