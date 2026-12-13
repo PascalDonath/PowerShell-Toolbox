@@ -74,6 +74,8 @@ All long-running steps run in a background runspace, so the window stays respons
 
 **Accessibility:** a **High contrast** switch in the sidebar changes all colors instantly; it is on automatically when Windows high contrast is active and then uses your Windows contrast colors. Text and controls meet WCAG 2.2 contrast, every control is reachable by keyboard with a visible focus outline, rows can be reordered with **Alt+Up / Alt+Down**, status changes are announced to screen readers, and animations are skipped when Windows animations are turned off.
 
+<img src="docs/wizard-high-contrast.png" alt="Setup wizard in high contrast mode" width="640">
+
 ## Option B – Console installer
 
 For Server Core, remote sessions and automation. Same steps and result as the wizard.
