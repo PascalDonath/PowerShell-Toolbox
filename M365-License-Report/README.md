@@ -84,6 +84,8 @@ All long-running steps run in a background runspace, so the window stays respons
 
 For Server Core, remote sessions and automation. Same steps and result as the wizard.
 
+![Console installer: summary, reused certificate and app registration, test run](docs/console-install.png)
+
 ```powershell
 .\Install-M365LicenseReport.ps1 -TenantId 'contoso.onmicrosoft.com'
 ```
