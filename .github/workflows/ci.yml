@@ -28,22 +28,39 @@ jobs:
           $results | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize -Wrap
           if ($results) { throw "$(@($results).Count) analyzer finding(s)." }
 
-  test:
-    name: Pester (${{ matrix.shell }})
+  # 'shell' cannot use the matrix context, so one job per engine
+  test-pwsh:
+    name: Pester (PowerShell 7)
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shell: [ pwsh, powershell ]
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Pester 5
-        shell: ${{ matrix.shell }}
+        shell: pwsh
         run: Install-Module Pester -MinimumVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
 
       - name: Run tests
-        shell: ${{ matrix.shell }}
+        shell: pwsh
+        run: |
+          Import-Module Pester -MinimumVersion 5.5.0
+          $cfg = New-PesterConfiguration
+          $cfg.Run.Path = '.'
+          $cfg.Run.Exit = $true
+          $cfg.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $cfg
+
+  test-winps:
+    name: Pester (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Pester 5
+        shell: powershell
+        run: Install-Module Pester -MinimumVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
+
+      - name: Run tests
+        shell: powershell
         run: |
           Import-Module Pester -MinimumVersion 5.5.0
           $cfg = New-PesterConfiguration
