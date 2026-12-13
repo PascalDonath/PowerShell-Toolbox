@@ -1988,7 +1988,7 @@ $script:IntervalPresets = [ordered]@{
     '5 minutes' = 5; '10 minutes' = 10; '15 minutes' = 15; '30 minutes' = 30
     '1 hour' = 60; '2 hours' = 120; '4 hours' = 240; '12 hours' = 720; '24 hours' = 1440
 }
-$script:IntervalCustom = 'Custom...'
+$script:IntervalCustom = 'Custom (minutes)'
 foreach ($k in $IntervalPresets.Keys) { $null = $ui.CmbInterval.Items.Add($k) }
 $null = $ui.CmbInterval.Items.Add($IntervalCustom)
 $ui.CmbInterval.SelectedItem = '15 minutes'
