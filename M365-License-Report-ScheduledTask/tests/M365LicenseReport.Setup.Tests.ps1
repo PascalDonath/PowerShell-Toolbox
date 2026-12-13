@@ -170,6 +170,26 @@ Describe 'Add-PrivilegeSid' {
     }
 }
 
+Describe 'Check interval helpers' {
+    It 'accepts plain and suffixed minutes' {
+        ConvertTo-IntervalMinute -Text '90' | Should -Be 90
+        ConvertTo-IntervalMinute -Text ' 30 minutes ' | Should -Be 30
+    }
+
+    It 'rejects values outside 5 to 1440 and text' {
+        { ConvertTo-IntervalMinute -Text '4' } | Should -Throw
+        { ConvertTo-IntervalMinute -Text '1441' } | Should -Throw
+        { ConvertTo-IntervalMinute -Text 'hourly' } | Should -Throw
+    }
+
+    It 'reads task trigger durations' {
+        ConvertFrom-RepetitionInterval -Interval 'PT15M' | Should -Be 15
+        ConvertFrom-RepetitionInterval -Interval 'PT1H30M' | Should -Be 90
+        ConvertFrom-RepetitionInterval -Interval 'P1D' | Should -Be 1440
+        ConvertFrom-RepetitionInterval -Interval '' | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Remove-PrivilegeSid' {
     It 'removes the SID and keeps the others' {
         Remove-PrivilegeSid -CurrentValue '*S-1-5-32-544, *S-1-5-21-1-2-3-1001,*S-1-5-32-551' -Sid 'S-1-5-21-1-2-3-1001' | Should -Be '*S-1-5-32-544,*S-1-5-32-551'

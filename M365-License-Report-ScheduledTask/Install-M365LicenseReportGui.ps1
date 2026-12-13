@@ -817,9 +817,9 @@ $BrushXaml
           </Border>
           <Border Style="{StaticResource Card}">
             <StackPanel>
-              <TextBlock Text="Check interval" Style="{StaticResource Label}"/>
-              <TextBlock Style="{StaticResource Hint}" Text="How often the scheduled task checks the licenses. Determines how fast an alert arrives."/>
-              <ComboBox x:Name="CmbInterval" ItemStringFormat="{}{0} minutes" AutomationProperties.Name="Check interval in minutes" Width="160" HorizontalAlignment="Left"/>
+              <TextBlock Text="Check interval (minutes)" Style="{StaticResource Label}"/>
+              <TextBlock Style="{StaticResource Hint}" Text="How often the scheduled task checks the licenses. Determines how fast an alert arrives. Pick a value or type your own, 5 to 1440."/>
+              <ComboBox x:Name="CmbInterval" IsEditable="True" IsTextSearchEnabled="False" AutomationProperties.Name="Check interval in minutes" Width="160" HorizontalAlignment="Left"/>
             </StackPanel>
           </Border>
         </StackPanel>
@@ -1346,7 +1346,7 @@ function Update-Summary {
         $accChip = if ($ui.RbAccNew.IsChecked) { 'new local account' } else { 'existing' }
         $panel.Children.Add((New-SummaryCard -Title 'This computer' -Rows @(
             , @('Service account', (New-UiValue -Text (Get-AccountName) -Chips @((New-UiChip -Text $accChip -Kind Muted), (New-UiChip -Text 'batch logon right' -Kind Muted))))
-            , @('Scheduled task', (New-UiValue -Text $TaskName -Chips @((New-UiChip -Text "every $($ui.CmbInterval.SelectedItem) min" -Kind Accent), (New-UiChip -Text (Get-Engine) -Kind Muted))))
+            , @('Scheduled task', (New-UiValue -Text $TaskName -Chips @((New-UiChip -Text "every $(ConvertTo-IntervalMinute -Text $ui.CmbInterval.Text) min" -Kind Accent), (New-UiChip -Text (Get-Engine) -Kind Muted))))
             , @('Install path', $ui.TxtInstallPath.Text.Trim())
             , @('Data path', $ui.TxtDataPath.Text.Trim())
         ))) | Out-Null
@@ -1512,6 +1512,7 @@ function Test-Page {
         3 {
             if ($ui.ChkReport.IsChecked -and @(Get-ReportDay).Count -eq 0) { return 'Select at least one report day.' }
             if (-not $ui.ChkReport.IsChecked -and -not $ui.ChkAlerts.IsChecked) { return 'Enable alerts, the report, or both.' }
+            try { $null = ConvertTo-IntervalMinute -Text $ui.CmbInterval.Text } catch { return $_.Exception.Message }
         }
         5 {
             if ($state.Mode -eq 'Install' -and (Resolve-LicenseReportApp -Existing @($state.ExistingApp)).Conflict) {
@@ -1553,6 +1554,8 @@ function Move-Next {
         $cfgPath = Join-Path $ui.TxtInstallPath.Text 'config.json'
         $state.Current = if (Test-Path $cfgPath) { Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
         Update-CertChoice
+        $taskInterval = Get-ReportTaskInterval -TaskName $TaskName
+        if ($taskInterval) { $ui.CmbInterval.Text = [string]$taskInterval }   # show what the installed task really uses
         if ($state.Mode -eq 'Reconfigure' -and -not $state.Current) { $ui.TxtError.Text = "No installation found at $cfgPath."; return }
         if ($state.Mode -eq 'Install' -and $state.Current) {
             $answer = [Windows.MessageBox]::Show('An installation already exists. Continue and overwrite it?', 'M365 License Report', 'YesNo', 'Warning')
@@ -1649,7 +1652,7 @@ function Start-MainAction {
                 DataPath        = $dataPath
                 SourcePath      = $PSScriptRoot
                 TaskName        = $TaskName
-                IntervalMinutes = [int]$ui.CmbInterval.SelectedItem
+                IntervalMinutes = (ConvertTo-IntervalMinute -Text $ui.CmbInterval.Text)
                 Engine          = $engine
                 VaultName       = $VaultName
                 SecretName      = $SecretName
@@ -1710,14 +1713,16 @@ function Start-MainAction {
                 Path = (Join-Path $installPath 'config.json'); Current = $state.Current; Sel = $sel
                 Alert = [bool]$ui.ChkAlerts.IsChecked; Report = [bool]$ui.ChkReport.IsChecked
                 Days = @(Get-ReportDay); Hour = [int]$ui.CmbHour.SelectedIndex
+                TaskName = $TaskName; Interval = (ConvertTo-IntervalMinute -Text $ui.CmbInterval.Text)
             } -Script {
-                param($Path, $Current, $Sel, $Alert, $Report, $Days, $Hour)
+                param($Path, $Current, $Sel, $Alert, $Report, $Days, $Hour, $TaskName, $Interval)
                 $ErrorActionPreference = 'Stop'
                 Write-SetupLog 'Update configuration' -Level Step
                 $updated = Update-ReportConfig -Current $Current -Licenses $Sel.Licenses -SortOrder $Sel.SortOrder `
                     -AlertEnabled $Alert -ReportEnabled $Report -ReportDays $Days -ReportHour $Hour
                 Save-ReportConfig -Config $updated -Path $Path -Backup
                 Write-SetupLog "Backup: $Path.bak. Takes effect on the next task run." -Level Detail
+                Set-ReportTaskInterval -TaskName $TaskName -IntervalMinutes $Interval
                 return 'ok'
             }
         }
@@ -1961,8 +1966,8 @@ $ui.TxtAppName.Text     = $AppDisplayName
 $ui.TxtAccount.Text     = $DefaultAccount
 0..23 | ForEach-Object { $null = $ui.CmbHour.Items.Add(('{0:00}:00' -f $_)) }
 $ui.CmbHour.SelectedIndex = 8
-5, 10, 15, 30, 60 | ForEach-Object { $null = $ui.CmbInterval.Items.Add($_) }
-$ui.CmbInterval.SelectedItem = 15
+5, 10, 15, 30, 60, 120, 240, 1440 | ForEach-Object { $null = $ui.CmbInterval.Items.Add($_) }
+$ui.CmbInterval.Text = '15'
 1..5 | ForEach-Object { $null = $ui.CmbCertYears.Items.Add($_) }
 $ui.CmbCertYears.SelectedItem = $CertValidYears
 Update-AccountMode

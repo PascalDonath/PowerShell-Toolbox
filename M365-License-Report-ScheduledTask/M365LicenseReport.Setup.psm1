@@ -190,6 +190,23 @@ function Select-ReusableCertificate {
         Select-Object -First 1
 }
 
+function ConvertTo-IntervalMinute {
+    <# Pure: check interval from user input ("15", "90 minutes"); 5 to 1440 minutes. #>
+    param([AllowEmptyString()][string]$Text)
+    $m = [regex]::Match([string]$Text, '^\s*(\d{1,4})\s*(min|minutes?)?\s*$')
+    if (-not $m.Success) { throw 'Enter the check interval in minutes (5 to 1440).' }
+    $value = [int]$m.Groups[1].Value
+    if ($value -lt 5 -or $value -gt 1440) { throw 'The check interval must be between 5 and 1440 minutes.' }
+    return $value
+}
+
+function ConvertFrom-RepetitionInterval {
+    <# Pure: ISO 8601 duration of a task trigger (PT15M, PT1H30M) in minutes, or $null. #>
+    param([AllowEmptyString()][string]$Interval)
+    if (-not $Interval) { return $null }
+    try { [int][Xml.XmlConvert]::ToTimeSpan($Interval).TotalMinutes } catch { $null }
+}
+
 function Test-StoreAppAlias {
     <# True for Microsoft Store app execution aliases (...\WindowsApps\...). #>
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Path)
@@ -856,7 +873,7 @@ function Register-ReportTask {
         [Parameter(Mandatory)][pscredential]$Credential,
         [Parameter(Mandatory)][string]$InstallPath,
         [Parameter(Mandatory)][string]$TaskName,
-        [ValidateRange(5, 60)][int]$IntervalMinutes = 15,
+        [ValidateRange(5, 1440)][int]$IntervalMinutes = 15,
         [ValidateSet('powershell', 'pwsh')][string]$Engine = 'powershell'
     )
     $scriptPath = Join-Path $InstallPath $script:ReportScript
@@ -903,6 +920,37 @@ function Invoke-ReportTest {
         Write-SetupLog 'If the error mentions AADSTS700027/700016: a new app can take a few minutes until the certificate is accepted.' -Level Warn
     }
     return $rc
+}
+
+function Get-ReportTaskInterval {
+    <# Current check interval of the installed task in minutes, or $null. #>
+    param([Parameter(Mandatory)][string]$TaskName)
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $task) { return $null }
+    ConvertFrom-RepetitionInterval -Interval ([string]@($task.Triggers)[0].Repetition.Interval)
+}
+
+function Set-ReportTaskInterval {
+    <#
+        Changes the repetition of the existing task without touching account or action.
+        Windows may require the account password to save a task with stored credentials;
+        then the interval stays unchanged and the caller gets a warning.
+    #>
+    param([Parameter(Mandatory)][string]$TaskName, [Parameter(Mandatory)][ValidateRange(5, 1440)][int]$IntervalMinutes)
+    $current = Get-ReportTaskInterval -TaskName $TaskName
+    if ($null -eq $current) { Write-SetupLog "Task '$TaskName' not found, interval not changed." -Level Warn; return }
+    if ($current -eq $IntervalMinutes) { Write-SetupLog "Check interval unchanged ($IntervalMinutes min)." -Level Detail; return }
+    try {
+        $task = Get-ScheduledTask -TaskName $TaskName
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
+        $task.Triggers = @($trigger)
+        $null = Set-ScheduledTask -InputObject $task -ErrorAction Stop
+        if ((Get-ReportTaskInterval -TaskName $TaskName) -ne $IntervalMinutes) { throw 'Windows did not apply the new interval.' }
+        Write-SetupLog "Check interval changed: $current -> $IntervalMinutes min." -Level Success
+    }
+    catch {
+        Write-SetupLog "Check interval not changed ($($_.Exception.Message)). Run Install again to change it." -Level Warn
+    }
 }
 
 function Invoke-ReportTask {

@@ -4,6 +4,8 @@
 
 Monitors Microsoft 365 license availability and posts Adaptive Cards to a Microsoft Teams channel. Runs **locally** as a scheduled task on a Windows host – no Azure subscription needed.
 
+> **No server to run it on?** The [Azure Automation variant](../M365-License-Report-AzureAutomation/) sends the same Teams cards from a runbook with a managed identity: no certificate, no secret, no host to patch.
+
 - **Shortage alert** – sent once per SKU as soon as available units drop to or below a threshold. Re-armed automatically when the SKU recovers.
 - **Scheduled report** – full license table on the configured weekday(s) at or after the configured hour, priority licenses on top.
 - **App-only auth** against Microsoft Graph with a certificate. No client secret, no user account, least privilege (`Organization.Read.All`).
@@ -76,7 +78,7 @@ All long-running steps run in a background runspace, so the window stays respons
 | ![Setup wizard: start page with prerequisite check](docs/wizard-welcome.png) | ![Setup wizard: signed in, licenses loaded](docs/wizard-signin.png) |
 | Choose install, change or uninstall. Missing modules are detected and installed with one click. | One browser sign-in. The wizard reads the tenant's licenses and reuses an app registration from an earlier installation instead of creating a new one. |
 | ![Setup wizard: license selection](docs/wizard-licenses.png) | ![Setup wizard: alerts and report schedule](docs/wizard-schedule.png) |
-| Tick licenses, rename them, set thresholds and drag rows into report order. Free licenses are suggested as report only. | Shortage alerts, report days and hour, and how often the task checks. |
+| Tick licenses, rename them, set thresholds and drag rows into report order. Free licenses are suggested as report only. | Shortage alerts, report days and hour, and how often the task checks (preset or your own value, 5 to 1440 minutes). |
 | ![Setup wizard: app name, service account and webhook](docs/wizard-account.png) | ![Setup wizard: summary before anything is changed](docs/wizard-summary.png) |
 | App registration name for your naming convention, an existing or new service account, and the webhook URL (hidden, stored encrypted). | Everything at a glance before anything is changed. |
 
@@ -229,7 +231,7 @@ Register-ScheduledTask -TaskName 'M365 License Report' -Action $action -Trigger 
 
 | Decision | Why | Trade-off |
 |---|---|---|
-| Scheduled task on a Windows host instead of Azure Automation or Azure Functions | Works without an Azure subscription and in isolated or classified environments where cloud automation is not allowed. Most M365 teams already run a management server. | Needs a host that runs 24/7 and is patched. A cloud variant with managed identity removes the certificate entirely. |
+| Scheduled task on a Windows host instead of Azure Automation or Azure Functions | Works without an Azure subscription and in isolated or classified environments where cloud automation is not allowed. Most M365 teams already run a management server. | Needs a host that runs 24/7 and is patched. The [Azure Automation variant](../M365-License-Report-AzureAutomation/) removes host and certificate. |
 | Certificate instead of client secret | Secrets leak into scripts and logs and need rotation by hand. The private key here is non-exportable and readable only by the service account. | Renewal every 1-5 years (built-in renewal mode). |
 | `Organization.Read.All` application permission | The smallest Graph permission that returns `subscribedSkus`. | Still tenant-wide read of organization data; no smaller scope exists. |
 | Dedicated service account, *Log on as a batch job* only | Least privilege on the host; the account cannot log on interactively by policy and can be removed cleanly. SYSTEM would give the task far more rights than it needs. | Password of the account must be managed (or use a domain account with your existing process). |

@@ -59,7 +59,7 @@ param(
     # --- Scheduled task ---
     [string]$TaskName       = 'M365 License Report',
     [ValidateRange(5, 60)]
-    [int]$IntervalMinutes   = 15,
+    [ValidateRange(5, 1440)][int]$IntervalMinutes = 15,   # check interval, 5 to 1440 minutes
     [ValidateSet('powershell', 'pwsh')]
     [string]$Engine         = 'powershell',             # engine used by the scheduled task
 
